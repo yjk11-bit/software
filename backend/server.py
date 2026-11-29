@@ -1,20 +1,29 @@
-"""最小后端骨架：标准库 http.server，无第三方依赖。
+"""最小后端骨架：标准库 http.server，无第三方依赖（S4–S5 合规全开发版）。
 
 接口（形状与 demo/js/adapters.js 的 5 个 Mock 对齐）：
 
-  GET  /health                      → {ok, embedder, stats}
-  GET  /search?q=..&corpus=..&k=5   → [{title, meta, hit, tag}]   ← 对齐 MockRAG.search
-  POST /search  {query, corpus, k}  → 同上
-  POST /ingest  {doc_id, text, ...} → {doc_id, chunks}
-  GET  /stats                       → 各类计数
+  GET  /health                       → {ok, embedder, stats}
+  GET  /stats                        → 各类计数
+  GET  /search?q=..&corpus=..&k=5    → [{title, meta, hit, tag, score, match, confidence, ...}]
+  POST /search  {query, corpus, k, min_score} → 同上
+  POST /ingest  {doc_id, text, ...}  → {doc_id, chunks}
+  GET|POST /structure                → {title, sections[{h,points,src}], segmentCount, engine, degraded}
+  POST /ocr                          → {text, confidence, source, engine, latencyMs, degraded}  (OCR 云端兜底 stub)
+  POST /photo_associate              → {candidates, needs_confirm:true, source, degraded}
+  GET  /plan_template                → {goal, weeks[...], source, degraded}
+  GET|POST /knowledge_points|/questions|/mastery_records → 三核心对象 CRUD
+  POST /mastery_records/auto_capture → {id, reason, revoked:false, ...}  (可解释可撤销可修正)
 
-契约要点（第 1–2 轮修正）：
-- `corpus` 可为 null / doc_id 字符串 / 数组（前端 mock 传的是数组），
-  归一逻辑在 store.normalize_corpus；过滤为空时退化全库并标 `_corpus_fallback`。
+契约要点：
+- `corpus` 可为 null / doc_id 字符串 / 数组；归一在 store.normalize_corpus；
+  过滤为空时退化全库并标 `_corpus_fallback`。
 - **空 query 不报错**（mock 的行为是返回全量），返回 200 + 前 k 块。
-- 任何异常都返回结构化 JSON，不抛栈给前端（对应 A-W1-1 契约 v1.1「永不 reject」）。
-
-刻意不做（留给 W3）：鉴权、并发优化、真 embedding、/structure。
+- `min_score` 非法 → 默认 0.15，夹 [0,1]（B03），绝不 500。
+- 任何异常都返回结构化 JSON：`{error, message, degraded:true, reason}`，不抛栈给前端。
+- 错误响应也带 degraded/reason（C05），供前端降级渲染。
+- B05：HOST/PORT 从环境变量读取（默认 0.0.0.0:8000），供 Android 真机局域网访问。
+- T02：auth 留队长决策，本服务不引入任何凭据；写操作由 store.WRITE_LOCK 串行化。
+- 硬约束：不实现出题权重引擎（待商量草案·数值勿改）；无 ASR/视频/关联课程；无外部数据。
 """
 
 from __future__ import annotations
@@ -32,22 +41,35 @@ import store
 HERE = os.path.dirname(os.path.abspath(__file__))
 SEED_DIR = os.path.join(HERE, "seed")
 
+# B01：SEED_META 必须带 kp_id；seed 前先建知识点，避免 chunk.kp_id 外键失败。
 SEED_META = {
-    "cs_红黑树.md": dict(course="数据结构", chapter="平衡树", kp_name="红黑树旋转",
-                        difficulty="难", source="课件", version="v1"),
-    "zh_文心雕龙.md": dict(course="中国古代文学", chapter="文心雕龙", kp_name="神思与虚静",
-                         difficulty="中", source="教材", version="v1"),
+    "cs_红黑树.md": dict(course="数据结构", chapter="平衡树", kp_name="红黑树旋转", kp_id="kp_rbt_rotate",
+                         difficulty="难", source="课件", version="v1"),
+    "zh_文心雕龙.md": dict(course="中国古代文学", chapter="文心雕龙", kp_name="神思与虚静", kp_id="kp_shensi_xujing",
+                          difficulty="中", source="教材", version="v1"),
 }
 
 
 def _parse_k(raw, default: int = 5, lo: int = 1, hi: int = 50) -> int:
-    """k 只接受 1..50 的整数；非法值直接夹到合法区间，不抛异常（第 2 轮修正：
-    原来 k=xx 会导致 500，内部异常不该外泄）。"""
+    """k 只接受 1..50 的整数；非法值夹到合法区间，不抛异常。"""
     try:
         k = int(str(raw).strip())
     except (TypeError, ValueError):
         return default
     return max(lo, min(hi, k))
+
+
+def _parse_min_score(raw, default: float = 0.15) -> float:
+    """B03：min_score 非法 → 默认 0.15；合法值夹到 [0,1]。"""
+    if raw is None or raw == "":
+        return default
+    try:
+        v = float(str(raw).strip())
+    except (TypeError, ValueError):
+        return default
+    if v != v or v in (float("inf"), float("-inf")):  # NaN / inf
+        return default
+    return max(0.0, min(1.0, v))
 
 
 def ensure_seeded() -> list[str]:
@@ -61,117 +83,370 @@ def ensure_seeded() -> list[str]:
         if not fn.endswith(".md"):
             continue
         m = SEED_META.get(fn, dict(course="未分类", chapter="", kp_name="", source=fn, version="v1"))
+        kp_id = m.get("kp_id")
+        if kp_id:
+            store.add_knowledge_point(kp_id, m["course"], m["chapter"], m["kp_name"],
+                                      difficulty=m.get("difficulty", ""), source=m.get("source", ""),
+                                      version=m.get("version", "v1"))
         r = store.ingest_file(os.path.join(SEED_DIR, fn), **m)
         ingested.append(r["doc_id"])
     return ingested
 
 
+# ---- /structure：src 由后端从本地块拼装，失败走 degraded -------------------
+
+def build_structure(segments, note_template) -> dict:
+    """MockLLM.structure 的真实对端：仅用本地数据拼结构（无 AI 网络调用）。
+
+    src 由 chunk 的 doc_id + page 拼成（A-W2-4 铁律②：不让模型生成溯源）。
+    """
+    tpl = note_template if isinstance(note_template, dict) else {}
+    title = tpl.get("title") or "学习笔记"
+    tpl_sections = tpl.get("sections") if isinstance(tpl.get("sections"), list) else []
+    sections = []
+    segs = segments if isinstance(segments, list) else []
+    try:
+        chunks = store.stored_chunks(limit=200)
+        for idx, sec in enumerate(tpl_sections):
+            h = sec.get("h", f"第{idx+1}节") if isinstance(sec, dict) else f"第{idx+1}节"
+            points = []
+            for p in (sec.get("points", []) if isinstance(sec, dict) else []):
+                point = dict(p) if isinstance(p, dict) else {"text": str(p)}
+                # 溯源：优先取前端段里已有的 src，否则从本地块拼
+                src = point.get("src")
+                if not src:
+                    pick = chunks[(idx + len(points)) % len(chunks)] if chunks else None
+                    src = f"{pick['doc_id']} P.{pick['page']}" if pick else "本地资料库（无块）"
+                point["src"] = src
+                points.append(point)
+            sections.append({"h": h, "points": points, "src": sections[-1]["src"] if sections else ""})
+        # 若前端给了真实片段但模板为空，用片段标题各建一节
+        if not sections and segs:
+            for idx, seg in enumerate(segs):
+                text = seg.get("text", "") if isinstance(seg, dict) else str(seg)
+                src = seg.get("src") if isinstance(seg, dict) else None
+                if not src:
+                    pick = chunks[idx % len(chunks)] if chunks else None
+                    src = f"{pick['doc_id']} P.{pick['page']}" if pick else "本地资料库（无块）"
+                sections.append({"h": f"片段 {idx+1}", "points": [{"text": text, "src": src}], "src": src})
+        return {
+            "title": title, "sections": sections,
+            "segmentCount": len(segs), "engine": "backend-structure", "degraded": False,
+        }
+    except Exception as exc:  # noqa: BLE001
+        return {
+            "title": title,
+            "sections": json.loads(json.dumps(tpl_sections, ensure_ascii=False)),
+            "segmentCount": len(segs), "engine": "backend-structure-degraded",
+            "degraded": True, "reason": "PARSE", "message": str(exc),
+        }
+
+
+# ---- /plan_template：确定性静态学习计划（仅本地数据，无 AI/网络） ----------
+
+def build_plan_template() -> dict:
+    """goal → 周任务 → 每日 25 分钟动作。纯本地静态结构，可重复、可离线。
+
+    同时提供两个视图键：days（前端约定形状：dueReview / minAction / stuckRule）
+    与 tasks（goal → weekly tasks → daily actions 的直读形状），两者同源、都是本地静态数据。
+    """
+    weeks = []
+    for w in range(1, 5):
+        days, tasks = [], []
+        for d in range(1, 6):
+            due = [{"kp_id": f"kp_week{w}_day{d}", "reason": "本地静态模板：按上次复习日安排"}]
+            days.append({
+                "day": d,
+                "dueReview": due,
+                "minAction": {
+                    "minutes": 25,
+                    "microLesson5": "5 分钟：回看今日错题与对应知识点",
+                    "verify3": ["3 分钟：口述错因", "15 分钟：检索核回原文页码（doc_id/page/ord）",
+                                "2 分钟：标记是否可撤销/需修正"],
+                },
+                "stuckRule": "卡住超过 25 分钟则停止并记录 stuck_sec，进入人工核对（不自动出卷）",
+            })
+            tasks.append({
+                "title": f"第{w}周·第{d}天",
+                "daily": [
+                    {"day": d, "action": "回看今日错题并口述错因", "minutes": 25},
+                    {"day": d, "action": "用检索核回原文页码（doc_id/page/ord）", "minutes": 25},
+                ],
+            })
+        weeks.append({"week": w, "title": f"第{w}周：知识点关联复习", "days": days, "tasks": tasks})
+    return {
+        "goal": "按知识点关联完成错题回流与溯源核对（静态模板，非 AI 生成）",
+        "weeks": weeks,
+        "source": "local-static-template",
+        "degraded": False,
+    }
+
+
 class Handler(BaseHTTPRequestHandler):
-    server_version = "StudyFlowBackend/0.3"
+    server_version = "StudyFlowBackend/0.4"
 
     def _send(self, code: int, payload) -> None:
+        # B06：204/304 不允许 body（Content-Length:2 是踩过的坑）
+        if code in (204, 304) or payload is None:
+            self.send_response(code)
+            self.send_header("Access-Control-Allow-Origin", "*")
+            self.send_header("Access-Control-Allow-Headers", "Content-Type")
+            self.send_header("Access-Control-Allow-Methods", "GET,POST,PUT,PATCH,DELETE,OPTIONS")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
         body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
         self.send_response(code)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Access-Control-Allow-Origin", "*")
         self.send_header("Access-Control-Allow-Headers", "Content-Type")
-        self.send_header("Access-Control-Allow-Methods", "GET,POST,OPTIONS")
+        self.send_header("Access-Control-Allow-Methods", "GET,POST,PUT,PATCH,DELETE,OPTIONS")
         self.end_headers()
         self.wfile.write(body)
 
+    def _error(self, code: int, err: str, msg: str, reason: str = "REQUEST") -> None:
+        """C05：错误响应统一带 degraded/reason。"""
+        self._send(code, {"error": err, "message": msg, "degraded": True, "reason": reason})
+
     def _safe(self, fn) -> None:
-        """统一异常出口：任何内部错误都变成 JSON，不把栈丢给前端。"""
         try:
             fn()
         except Exception as exc:  # noqa: BLE001
             traceback.print_exc(file=sys.stderr)
-            self._send(500, {"error": type(exc).__name__, "message": str(exc)})
+            self._error(500, type(exc).__name__, str(exc), "BACKEND")
 
     def log_message(self, fmt: str, *args) -> None:
         sys.stderr.write("[backend] %s\n" % (fmt % args))
 
     def do_OPTIONS(self) -> None:  # noqa: N802
-        self._send(204, {})
+        self._send(204, None)
 
-    def _do_search(self, query: str, corpus, k: int, min_score=None) -> None:
-        self._send(200, store.search(query, corpus, k, min_score=min_score))
+    def _json_body(self):
+        length = int(self.headers.get("Content-Length") or 0)
+        raw = self.rfile.read(length) if length else b"{}"
+        try:
+            data = json.loads(raw or b"{}")
+        except json.JSONDecodeError:
+            self._error(400, "invalid_json", "body is not valid JSON", "PARSE")
+            return None
+        if not isinstance(data, dict):
+            self._error(400, "body_must_be_object", "JSON body must be an object", "PARSE")
+            return None
+        return data
 
+    def _do_search(self, query, corpus, k, min_score=None) -> None:
+        self._send(200, store.search(query, corpus, k, min_score=_parse_min_score(min_score)))
+
+    # ---- GET ---------------------------------------------------------------
     def do_GET(self) -> None:  # noqa: N802
         u = urlparse(self.path)
         q = parse_qs(u.query)
 
         def run() -> None:
-            if u.path == "/health":
+            p = u.path.rstrip("/") or "/"
+            if p == "/health":
                 self._send(200, {"ok": True, "embedder": rag.HashingEmbedder().name, "stats": store.stats()})
                 return
-            if u.path == "/stats":
+            if p == "/stats":
                 self._send(200, store.stats())
                 return
-            if u.path == "/search":
+            if p == "/search":
                 query = (q.get("q") or q.get("query") or [""])[0]
                 corpus = (q.get("corpus") or [None])[0]
                 k = _parse_k((q.get("k") or ["5"])[0])
-                ms = (q.get("min_score") or [None])[0]
-                self._do_search(query, corpus, k, ms)
+                self._do_search(query, corpus, k, (q.get("min_score") or [None])[0])
                 return
-            self._send(404, {"error": "not_found", "path": u.path})
+            if p == "/structure":
+                self._send(200, build_structure([], {}))
+                return
+            if p == "/plan_template":
+                self._send(200, build_plan_template())
+                return
+            if p in ("/knowledge_points", "/questions", "/mastery_records"):
+                items = {
+                    "/knowledge_points": store.list_knowledge_points,
+                    "/questions": store.list_questions,
+                    "/mastery_records": store.list_mastery_records,
+                }[p]()
+                self._send(200, items)
+                return
+            self._error(404, "not_found", f"no route {u.path}", "ROUTE")
 
         self._safe(run)
 
+    # ---- POST --------------------------------------------------------------
     def do_POST(self) -> None:  # noqa: N802
         u = urlparse(self.path)
 
         def run() -> None:
-            length = int(self.headers.get("Content-Length") or 0)
-            raw = self.rfile.read(length) if length else b"{}"
-            try:
-                data = json.loads(raw or b"{}")
-            except json.JSONDecodeError:
-                self._send(400, {"error": "invalid_json"})
+            data = self._json_body()
+            if data is None:
                 return
-            if not isinstance(data, dict):
-                self._send(400, {"error": "body_must_be_object"})
-                return
-
-            if u.path == "/search":
+            p = u.path.rstrip("/") or "/"
+            if p == "/search":
                 self._do_search(
                     data.get("query") or data.get("q") or "",
-                    data.get("corpus"),
-                    _parse_k(data.get("k", 5)),
-                    data.get("min_score"),
+                    data.get("corpus"), _parse_k(data.get("k", 5)), data.get("min_score"),
                 )
                 return
-
-            if u.path == "/ingest":
+            if p == "/ingest":
                 if not data.get("text"):
-                    self._send(400, {"error": "missing_text"})
+                    self._error(400, "missing_text", "text is required", "REQUEST")
                     return
                 doc_id = data.get("doc_id") or "doc"
+                kp_id = data.get("kp_id", "")
+                if kp_id:
+                    store.add_knowledge_point(
+                        kp_id, data.get("course", ""), data.get("chapter", ""),
+                        data.get("kp_name") or kp_id, difficulty=data.get("difficulty", ""),
+                        source=data.get("source", ""), version=data.get("version", "v1"),
+                    )
                 meta = {k: data.get(k, "") for k in
-                        ("course", "chapter", "kp_name", "difficulty", "source", "version")}
+                        ("course", "chapter", "kp_name", "kp_id", "difficulty", "source", "version")}
                 self._send(200, store.ingest_document(doc_id, data["text"], **meta))
                 return
-
-            self._send(404, {"error": "not_found", "path": u.path})
+            if p == "/structure":
+                tpl = data.get("noteTemplate") or data.get("note") or {}
+                self._send(200, build_structure(data.get("segments", []), tpl))
+                return
+            if p == "/ocr":
+                # C02：云端 OCR 兜底 stub。不联网、不伪造识别结果：
+                # 有 fallbackText 就原样返回并标 degraded；无则空文本 + degraded。
+                text = data.get("text") or data.get("fallback_text") or ""
+                conf = data.get("confidence", data.get("fallback_confidence", 0.5))
+                try:
+                    conf = max(0.0, min(1.0, float(conf)))
+                except (TypeError, ValueError):
+                    conf = 0.5
+                self._send(200, {
+                    "text": text, "confidence": conf,
+                    "source": data.get("imageRef") or data.get("ref") or "",
+                    "engine": "cloud-ocr-stub", "latencyMs": 0,
+                    "degraded": not bool(text), "reason": "" if text else "NO_OCR_BACKEND",
+                })
+                return
+            if p == "/photo_associate":
+                text = data.get("text") or ""
+                candidates = store.photo_candidates(text, limit=int(data.get("limit", 5)))
+                self._send(200, {
+                    "candidates": candidates, "needs_confirm": True,
+                    "source": "local-knowledge-points-only", "degraded": False,
+                })
+                return
+            if p == "/knowledge_points":
+                kp_id = data.get("id")
+                if not kp_id:
+                    self._error(400, "missing_id", "id is required", "REQUEST")
+                    return
+                store.add_knowledge_point(
+                    kp_id, data.get("course", ""), data.get("chapter", ""), data.get("name") or kp_id,
+                    prereq=data.get("prereq", ""), related_courses=data.get("related_courses", ""),
+                    difficulty=data.get("difficulty", ""), source=data.get("source", ""),
+                    version=data.get("version", "v1"),
+                )
+                self._send(201, {"id": kp_id, "ok": True, "degraded": False})
+                return
+            if p == "/questions":
+                qid = data.get("id")
+                if not qid or not data.get("stem"):
+                    self._error(400, "missing_fields", "id and stem are required", "REQUEST")
+                    return
+                store.add_question(qid, data.get("kp_id", ""), data["stem"],
+                                   qtype=data.get("qtype", ""), difficulty=data.get("difficulty", ""),
+                                   source=data.get("source", ""), version=data.get("version", "v1"))
+                self._send(201, {"id": qid, "ok": True, "degraded": False})
+                return
+            if p == "/mastery_records":
+                rid = store.add_mastery(
+                    data.get("kp_id", ""), bool(data.get("correct", False)),
+                    score=float(data.get("score", 0.0) or 0.0), stuck_sec=int(data.get("stuck_sec", 0) or 0),
+                    note=data.get("note", ""), qid=data.get("qid", ""),
+                    wrong_answer=data.get("wrong_answer", ""), error_type=data.get("error_type", ""),
+                    difficulty=data.get("difficulty", ""), first_cause=data.get("first_cause", ""),
+                    review_count=int(data.get("review_count", 0) or 0),
+                    mastery_status=data.get("mastery_status", "未掌握"),
+                    reason=data.get("reason", ""), revoked=int(data.get("revoked", 0) or 0),
+                )
+                self._send(201, {"id": rid, "ok": True, "degraded": False})
+                return
+            if p == "/mastery_records/auto_capture":
+                if not data.get("reason") or not data.get("kp_id"):
+                    self._error(400, "missing_fields", "reason and kp_id are required for an explainable capture", "REQUEST")
+                    return
+                rid = store.auto_capture_wrong(
+                    data["kp_id"], reason=data["reason"], qid=data.get("qid", ""),
+                    wrong_answer=data.get("wrong_answer", ""), error_type=data.get("error_type", ""),
+                    first_cause=data.get("first_cause", ""), difficulty=data.get("difficulty", ""),
+                    score=float(data.get("score", 0.0) or 0.0), note=data.get("note", ""),
+                )
+                rec = store.get_mastery_record(rid)
+                self._send(201, {**rec, "revoked": bool(rec.get("revoked")), "degraded": False})
+                return
+            self._error(404, "not_found", f"no route {u.path}", "ROUTE")
 
         self._safe(run)
 
+    # ---- PUT / PATCH / DELETE（三对象 CRUD） --------------------------------
+    def _mutation(self, method: str) -> None:  # noqa: N802
+        u = urlparse(self.path)
+        p = u.path.rstrip("/") or ""
+        parts = p.strip("/").split("/")
+        if len(parts) != 2 or parts[0] not in ("knowledge_points", "questions", "mastery_records"):
+            self._error(404, "not_found", f"no route {u.path}", "ROUTE")
+            return
+        resource, rid = parts
+        data = self._json_body()
+        if data is None:
+            return
+        updates = {k: v for k, v in data.items() if k != "id"}
+        if method == "PATCH" and "revoked" in updates:
+            updates["revoked"] = 1 if updates["revoked"] else 0
+        table = {"knowledge_points": "knowledge_point", "questions": "question",
+                 "mastery_records": "mastery_record"}[resource]
+        if method == "DELETE":
+            ok = store._delete(table, "id", rid)
+        else:
+            ok = store._update(table, "id", rid, updates, {
+                "knowledge_points": store._KP_FIELDS,
+                "questions": store._Q_FIELDS,
+                "mastery_records": store._M_FIELDS,
+            }[resource])
+        if not ok:
+            self._error(404, "not_found", f"{resource}/{rid} not found or no fields to update", "REQUEST")
+            return
+        self._send(200, {"id": rid, "ok": True, "degraded": False})
+
+    def do_PUT(self) -> None:  # noqa: N802
+        self._safe(lambda: self._mutation("PUT"))
+
+    def do_PATCH(self) -> None:  # noqa: N802
+        self._safe(lambda: self._mutation("PATCH"))
+
+    def do_DELETE(self) -> None:  # noqa: N802
+        self._safe(lambda: self._mutation("DELETE"))
+
 
 def main() -> None:
-    port = int(os.environ.get("PORT", "8000"))
+    # B05：HOST/PORT 从环境变量读取，默认 0.0.0.0 让 Android 真机可连。
+    host = os.environ.get("HOST") or "0.0.0.0"
+    try:
+        port = int(os.environ.get("PORT", "8000"))
+    except ValueError:
+        port = 8000
     seeded = ensure_seeded()
     s = store.stats()
     print("=" * 62)
     print("StudyFlow 最小后端已启动")
-    print(f"  地址     http://127.0.0.1:{port}")
+    print(f"  地址     http://{host}:{port}  (真机把 host 换成局域网 IP)")
     print(f"  数据库   {s['db']}")
     print(f"  资料块   {s['chunks']} 块 / {s['docs']} 份")
-    print(f"  embedder {rag.HashingEmbedder().name}（零依赖，W3 可换真 embedding）")
+    print(f"  embedder {rag.HashingEmbedder().name}（零依赖）")
+    print("  鉴权     未实现（决策项：队长定；本服务不内置任何凭据）")
     if seeded:
         print(f"  本次导入 {seeded}")
     print("=" * 62)
-    ThreadingHTTPServer(("127.0.0.1", port), Handler).serve_forever()
+    ThreadingHTTPServer((host, port), Handler).serve_forever()
 
 
 if __name__ == "__main__":

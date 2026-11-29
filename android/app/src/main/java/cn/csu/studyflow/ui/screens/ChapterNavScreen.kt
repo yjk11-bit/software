@@ -17,20 +17,21 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import cn.csu.studyflow.data.local.CorrectionState
 import cn.csu.studyflow.data.model.Chunk
 import cn.csu.studyflow.data.model.KnowledgePoint
 import cn.csu.studyflow.data.model.Scene
 import cn.csu.studyflow.data.model.chunksOf
+import cn.csu.studyflow.ui.components.ChunkDetailDialog
 import cn.csu.studyflow.ui.components.SourceRefChip
 import cn.csu.studyflow.ui.components.TagChip
 
@@ -39,12 +40,18 @@ import cn.csu.studyflow.ui.components.TagChip
  * 契约对齐：章节是知识点上的字符串字段（无独立表）；知识点卡片的摘要/
  * 溯源/待确认都从 chunk 反查渲染（铁律②），不用文件夹树；
  * 平板（expanded）双栏：左章节列表 / 右知识点详情。
+ *
+ * A3/A4/A8/A14：溯源 P.x 可点开原文详情；低置信块标黄且可在详情里真正修正文本；
+ * 修正状态由 [corrections] 跨页共享，配置变更存活。
  */
 @Composable
-fun ChapterNavScreen(scene: Scene, wide: Boolean) {
+fun ChapterNavScreen(scene: Scene, wide: Boolean, corrections: CorrectionState) {
     var selectedChapter by rememberSaveable { mutableStateOf(scene.chapterNames.firstOrNull() ?: "") }
-    // 「可检查可修正」：已人工修正的知识点 id 集合（骨架阶段仅本页状态）
-    val correctedIds = remember { mutableStateOf(setOf<String>()) }
+    var detail by remember { mutableStateOf<Chunk?>(null) }
+    // 文档标题来自本地静态数据，直接派生即可，不进 rememberSaveable（避免 Map  saver 兼容风险）
+    val docTitles = scene.documents.associate { it.id to it.title }
+
+    fun chunksFor(point: KnowledgePoint): List<Chunk> = scene.chunksOf(point.id)
 
     if (wide) {
         Row(Modifier.fillMaxWidth()) {
@@ -58,14 +65,14 @@ fun ChapterNavScreen(scene: Scene, wide: Boolean) {
             PointDetailColumn(
                 chapterTitle = selectedChapter,
                 points = scene.points.filter { it.chapter == selectedChapter },
-                correctedIds = correctedIds.value,
-                onCorrect = { id -> correctedIds.value = correctedIds.value + id },
+                corrections = corrections,
                 chunksOf = { scene.chunksOf(it) },
+                docTitleOf = { docTitles[it] ?: it },
+                onOpenDetail = { detail = it },
                 modifier = Modifier.weight(1.4f),
             )
         }
     } else {
-        // 手机单栏：章节标题 + 其下知识点，全部展开
         LazyColumn(
             contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -82,13 +89,23 @@ fun ChapterNavScreen(scene: Scene, wide: Boolean) {
                 items(scene.points.filter { it.chapter == ch }, key = { it.id }) { p ->
                     KnowledgePointCard(
                         point = p,
-                        chunks = scene.chunksOf(p.id),
-                        corrected = p.id in correctedIds.value,
-                        onCorrect = { correctedIds.value = correctedIds.value + p.id },
+                        chunks = chunksFor(p),
+                        corrections = corrections,
+                        docTitleOf = { docTitles[it] ?: it },
+                        onOpenDetail = { detail = it },
                     )
                 }
             }
         }
+    }
+
+    detail?.let { chunk ->
+        ChunkDetailDialog(
+            chunk = chunk,
+            docTitle = docTitles[chunk.docId] ?: chunk.docId,
+            corrections = corrections,
+            onDismiss = { detail = null },
+        )
     }
 }
 
@@ -124,9 +141,10 @@ private fun ChapterList(
 private fun PointDetailColumn(
     chapterTitle: String,
     points: List<KnowledgePoint>,
-    correctedIds: Set<String>,
-    onCorrect: (String) -> Unit,
+    corrections: CorrectionState,
     chunksOf: (String) -> List<Chunk>,
+    docTitleOf: (String) -> String,
+    onOpenDetail: (Chunk) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     LazyColumn(
@@ -142,7 +160,7 @@ private fun PointDetailColumn(
             )
         }
         items(points, key = { it.id }) { p ->
-            KnowledgePointCard(p, chunksOf(p.id), p.id in correctedIds, onCorrect = { onCorrect(p.id) })
+            KnowledgePointCard(p, chunksOf(p.id), corrections, docTitleOf, onOpenDetail)
         }
     }
 }
@@ -152,10 +170,12 @@ private fun PointDetailColumn(
 private fun KnowledgePointCard(
     point: KnowledgePoint,
     chunks: List<Chunk>,
-    corrected: Boolean,
-    onCorrect: () -> Unit,
+    corrections: CorrectionState,
+    docTitleOf: (String) -> String,
+    onOpenDetail: (Chunk) -> Unit,
 ) {
-    val lowChunks = chunks.filter { it.confidence < 0.8f }
+    val lowChunks = chunks.filter { !corrections.isCorrected(it.id) && it.confidence < 0.8f }
+    val summary = chunks.firstOrNull()?.let { corrections.displayText(it) } ?: "（暂无关联资料块）"
     val pages = chunks.mapNotNull { it.page }.distinct()
     Card(modifier = Modifier.fillMaxWidth()) {
         Column(
@@ -178,7 +198,7 @@ private fun KnowledgePointCard(
             }
             Spacer(Modifier.height(6.dp))
             Text(
-                text = chunks.firstOrNull()?.text ?: "（暂无关联资料块）",
+                text = summary,
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -207,17 +227,26 @@ private fun KnowledgePointCard(
                 if (pages.isEmpty()) {
                     TagChip("无溯源块")
                 } else {
-                    pages.forEach { page -> SourceRefChip("P.$page") }
+                    // A3：每个 P.x 都是可点溯源，打开对应原文/文档/页码详情
+                    pages.forEach { page ->
+                        val chunk = chunks.firstOrNull { it.page == page }
+                        if (chunk != null) {
+                            SourceRefChip("P.$page", onClick = { onOpenDetail(chunk) })
+                        } else {
+                            SourceRefChip("P.$page")
+                        }
+                    }
                 }
-                if (corrected) {
-                    TagChip("已人工修正", Color(0xFFD7EFD7))
+                if (lowChunks.isEmpty() && chunks.isNotEmpty()) {
+                    TagChip("全部已确认", Color(0xFFD7EFD7))
                 } else if (lowChunks.isNotEmpty()) {
                     TagChip("${lowChunks.size} 块待确认", Color(0xFFFFF3CD))
                     Text(
                         text = "修正",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.clickable { onCorrect() },
+                        // A4：点修正打开第一条低置信块详情，真正编辑文本而非只加徽标
+                        modifier = Modifier.clickable { onOpenDetail(lowChunks.first()) },
                     )
                 }
             }

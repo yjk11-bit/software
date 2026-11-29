@@ -6,7 +6,7 @@ if errorlevel 1 (
   echo [FAIL] 构建失败
   exit /b 1
 )
-adb install -r app\build\outputs\apk\debug\app-debug.apk
+adb install -r C:\Android\build\studyflow\app\outputs\apk\debug\app-debug.apk
 if errorlevel 1 (
   echo [FAIL] 安装失败，请确认模拟器已启动（adb devices 应看到 emulator-5554）
   exit /b 1

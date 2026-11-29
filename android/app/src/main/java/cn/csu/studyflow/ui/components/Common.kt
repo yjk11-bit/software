@@ -144,7 +144,7 @@ fun lowConfidenceModifier(confidence: Float, corrected: Boolean): Modifier =
         Modifier
     }
 
-/** 溯源入口（可点回页码 / 节点 / 段落；骨架阶段为展示性占位） */
+/** 溯源入口（可点开原文详情：文档名 + 页码/ord + 原文块） */
 @Composable
 fun SourceRefChip(ref: String, onClick: () -> Unit = {}) {
     Surface(

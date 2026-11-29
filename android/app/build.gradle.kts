@@ -22,6 +22,9 @@ android {
         targetSdk = 35
         versionCode = 1
         versionName = "0.1.0"
+        // A5：局域网后端默认地址（占位 IP）。真机同网段后在「核心能力台·检索」页
+        // 的设置里改成实际 IP 即可，运行时值存 SharedPreferences，覆盖此默认值。
+        buildConfigField("String", "LAN_BACKEND_HOST", "\"http://192.168.1.100:8000\"")
     }
 
     buildTypes {
@@ -42,6 +45,7 @@ android {
     }
     buildFeatures {
         compose = true
+        buildConfig = true // A5：让代码读取 BuildConfig.LAN_BACKEND_HOST
     }
 }
 
@@ -56,5 +60,9 @@ dependencies {
     implementation(libs.androidx.material3)
     implementation(libs.androidx.material3.window.size)
     implementation(libs.androidx.navigation.compose)
+    implementation(libs.kotlinx.coroutines.android) // A5：桥接层 suspend 调用
     debugImplementation(libs.androidx.ui.tooling)
+
+    testImplementation(libs.junit) // A16：纯 Kotlin 单测
+    testImplementation(libs.kotlinx.coroutines.test)
 }

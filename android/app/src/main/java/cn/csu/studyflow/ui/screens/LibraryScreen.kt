@@ -19,22 +19,28 @@ import androidx.compose.material3.Tab
 import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import cn.csu.studyflow.data.local.CorrectionState
+import cn.csu.studyflow.data.model.Chunk
 import cn.csu.studyflow.data.model.Scene
 import cn.csu.studyflow.data.model.chunksOfDoc
+import cn.csu.studyflow.ui.components.ChunkDetailDialog
 import cn.csu.studyflow.ui.components.ConfidenceBadge
 import cn.csu.studyflow.ui.components.SourceRefChip
 import cn.csu.studyflow.ui.components.TagChip
+import cn.csu.studyflow.ui.components.lowConfidenceModifier
 
 /** ③ 资料库 + 错题本（同页双 Tab，对应 6 入口中的「资料库」「错题本」） */
 @Composable
-fun LibraryScreen(scene: Scene, sub: String, onSubChange: (String) -> Unit) {
+fun LibraryScreen(scene: Scene, sub: String, corrections: CorrectionState, onSubChange: (String) -> Unit) {
     val tabs = listOf("materials" to "资料库", "mistakes" to "错题本")
     val selectedIndex = tabs.indexOfFirst { it.first == sub }.coerceAtLeast(0)
 
@@ -51,15 +57,15 @@ fun LibraryScreen(scene: Scene, sub: String, onSubChange: (String) -> Unit) {
         if (sub == "mistakes") {
             MistakeList(scene)
         } else {
-            MaterialList(scene)
+            MaterialList(scene, corrections)
         }
     }
 }
 
 /** 资料库：doc 卡片 + 其下 chunk 行（溯源/标黄/修正都在块级，按契约） */
 @Composable
-private fun MaterialList(scene: Scene) {
-    val correctedIds = remember { mutableStateOf(setOf<String>()) }
+private fun MaterialList(scene: Scene, corrections: CorrectionState) {
+    var detail by remember { mutableStateOf<Chunk?>(null) }
     LazyColumn(
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -87,24 +93,38 @@ private fun MaterialList(scene: Scene) {
                         Spacer(Modifier.height(6.dp))
                         HorizontalDivider()
                         chunks.forEach { c ->
+                            val corrected = corrections.isCorrected(c.id)
+                            val low = !corrected && c.confidence < 0.8f
                             Row(
+                                // A8：低置信块整行标黄（标黄+可修正范式），用契约里已定义的 lowConfidenceModifier
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(top = 6.dp),
+                                    .padding(top = 6.dp)
+                                    .then(lowConfidenceModifier(c.confidence, corrected))
+                                    .padding(6.dp),
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 TagChip("知识点 ${c.kpName ?: c.kpId ?: "未挂"}")
-                                if (c.page != null) SourceRefChip("P.${c.page}")
-                                ConfidenceBadge(c.confidence, c.id in correctedIds.value)
-                                if (c.id !in correctedIds.value && c.confidence < 0.8f) {
+                                // A3：P.x 可点，打开原文详情（含 doc 名 / page / ord）
+                                if (c.page != null) {
+                                    SourceRefChip("P.${c.page}", onClick = { detail = c })
+                                }
+                                ConfidenceBadge(c.confidence, corrected)
+                                if (low) {
+                                    // A4：打开详情后可真正编辑块文本、保存撤销，而非只加 id 徽标
                                     Text(
                                         text = "修正",
                                         style = MaterialTheme.typography.labelSmall,
                                         color = MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier.clickable {
-                                            correctedIds.value = correctedIds.value + c.id
-                                        },
+                                        modifier = Modifier.clickable { detail = c },
+                                    )
+                                } else if (corrected && corrections.hasEdit(c.id)) {
+                                    Text(
+                                        text = "撤销",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.clickable { corrections.undo(c.id) },
                                     )
                                 }
                             }
@@ -113,6 +133,14 @@ private fun MaterialList(scene: Scene) {
                 }
             }
         }
+    }
+    detail?.let { chunk ->
+        ChunkDetailDialog(
+            chunk = chunk,
+            docTitle = scene.documents.firstOrNull { it.id == chunk.docId }?.title ?: chunk.docId,
+            corrections = corrections,
+            onDismiss = { detail = null },
+        )
     }
 }
 

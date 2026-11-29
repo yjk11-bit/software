@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Create
 import androidx.compose.material.icons.filled.Home
@@ -32,11 +33,14 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
+import cn.csu.studyflow.data.local.CorrectionState
+import cn.csu.studyflow.data.local.rememberCorrectionState
 import cn.csu.studyflow.data.mock.MockData
 import cn.csu.studyflow.ui.components.StudyFlowTopBar
 import cn.csu.studyflow.ui.screens.ChapterNavScreen
 import cn.csu.studyflow.ui.screens.CourseHomeScreen
 import cn.csu.studyflow.ui.screens.HandwritingTestScreen
+import cn.csu.studyflow.ui.screens.KernelWorkspaceScreen
 import cn.csu.studyflow.ui.screens.LibraryScreen
 import cn.csu.studyflow.ui.screens.ReviewScreen
 
@@ -55,13 +59,21 @@ private val topDests = listOf(
     TopDest("章节导航", Icons.Filled.List, "chapters"),
     TopDest("资料库+错题本", Icons.Filled.Create, "library"),
     TopDest("复习+计划", Icons.Filled.CheckCircle, "review"),
+    // A5：五项内核能力全部在移动端壳内可达（采集/结构化/知识关联/错题验证/跨设备接续）
+    TopDest("核心能力台", Icons.Filled.Build, "kernel"),
 )
 
 @Composable
 fun StudyFlowApp(windowSizeClass: WindowSizeClass, startRoute: String = "home") {
     val navController = rememberNavController()
+    // A3/A4/A14：块级修正状态提到应用层，4 页与溯源详情共享同一份本地修改。
+    val corrections: CorrectionState = rememberCorrectionState()
     var sceneId by rememberSaveable { mutableStateOf(MockData.scenes.first().id) }
-    val scene = MockData.scenes.first { it.id == sceneId }
+    // A1：savedState 里可能残留已删除/改名的 scene id，first{} 会抛异常导致切场景闪退。
+    // 回退到首个场景并同步修正 state，保证后续顶栏高亮与内容一致。
+    val resolvedScene = MockData.scenes.firstOrNull { it.id == sceneId }
+        ?: MockData.scenes.first().also { sceneId = it.id }
+    val scene = resolvedScene
 
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = backStackEntry?.destination?.route
@@ -108,10 +120,10 @@ fun StudyFlowApp(windowSizeClass: WindowSizeClass, startRoute: String = "home") 
                     }
                 }
                 VerticalDivider()
-                StudyFlowNavHost(navController, scene, wide = true, startRoute = startRoute, Modifier.weight(1f))
+                StudyFlowNavHost(navController, scene, corrections, wide = true, startRoute = startRoute, Modifier.weight(1f))
             }
         } else {
-            StudyFlowNavHost(navController, scene, wide = false, startRoute = startRoute, Modifier.padding(inner))
+            StudyFlowNavHost(navController, scene, corrections, wide = false, startRoute = startRoute, Modifier.padding(inner))
         }
     }
 }
@@ -120,6 +132,7 @@ fun StudyFlowApp(windowSizeClass: WindowSizeClass, startRoute: String = "home") 
 private fun StudyFlowNavHost(
     navController: NavHostController,
     scene: cn.csu.studyflow.data.model.Scene,
+    corrections: CorrectionState,
     wide: Boolean,
     startRoute: String = "home",
     modifier: Modifier = Modifier,
@@ -129,7 +142,7 @@ private fun StudyFlowNavHost(
             CourseHomeScreen(scene = scene, onOpen = { navController.navigateSmart(it) })
         }
         composable("chapters") {
-            ChapterNavScreen(scene = scene, wide = wide)
+            ChapterNavScreen(scene = scene, wide = wide, corrections = corrections)
         }
         composable(
             route = "library/{sub}",
@@ -138,6 +151,7 @@ private fun StudyFlowNavHost(
             LibraryScreen(
                 scene = scene,
                 sub = entry.arguments?.getString("sub") ?: "materials",
+                corrections = corrections,
                 onSubChange = { navController.navigateSmart("library/$it") },
             )
         }
@@ -152,7 +166,13 @@ private fun StudyFlowNavHost(
             )
         }
         composable("handwriting") {
-            HandwritingTestScreen()
+            HandwritingTestScreen(onOpenKernel = { navController.navigateSmart("kernel") })
+        }
+        composable("kernel") {
+            KernelWorkspaceScreen(
+                scene = scene,
+                onOpenHandwriting = { navController.navigateSmart("handwriting") },
+            )
         }
     }
 }
@@ -167,5 +187,16 @@ private fun NavHostController.navigateSmart(route: String) {
         "review" -> "review/review"
         else -> route
     }
-    navigate(resolved) { launchSingleTop = true }
+    val base = resolved.substringBefore("/")
+    navigate(resolved) {
+        launchSingleTop = true
+        if (route == base) {
+            // A2：顶层 Tab（或手写入口）传的是裸基路由，清到起点，返回键不再在 5 个 Tab 间循环回退。
+            popUpTo("home") { inclusive = false; saveState = true }
+            restoreState = true
+        } else {
+            // library/review 子 Tab（如 library/mistakes）：先 pop 到自身基路由，返回一次即离开该 Tab。
+            popUpTo(base) { inclusive = false }
+        }
+    }
 }
