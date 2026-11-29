@@ -1,7 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
-    <!-- W1 空壳：无任何权限申请；W3 采集 UI 落地时按需加 RECORD_AUDIO / CAMERA 等 -->
+    <!-- A5：局域网后端检索需要网络；拍照/手写采集用系统相册/应用内画布，不直接申请 CAMERA。
+         ASR 真实通道后置，故本轮不申请 RECORD_AUDIO。 -->
+    <uses-permission android:name="android.permission.INTERNET" />
 
     <application
         android:allowBackup="true"

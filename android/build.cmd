@@ -6,4 +6,4 @@ if errorlevel 1 (
   echo [FAIL] 构建失败
   exit /b 1
 )
-echo [OK] 产物: app\build\outputs\apk\debug\app-debug.apk
+echo [OK] 产物: C:\Android\build\studyflow\app\outputs\apk\debug\app-debug.apk
