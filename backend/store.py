@@ -1,0 +1,522 @@
+"""sqlite 存取 + 检索 + 轻量迁移（S4–S5 合规全开发版）。
+
+本文件包含：
+- B02: add_knowledge_point 改 UPSERT（ON CONFLICT DO UPDATE），重复写不清空 chunk.kp_id。
+- B04: question / mastery_record 外键（建表在 schema.sql；旧库迁移为补列，FK 需新库生效）。
+- B07: chunk.confidence 列 + 返回。
+- P02: 向量以 struct 打包的 float32 二进制 blob 存储，读取兼容旧 JSON 文本。
+- T01: 三核心对象 CRUD；错题本可解释可撤销可修正。
+- T02: 写操作统一 threading.RLock（最小并发保护，鉴权留给队长决策）。
+- C01/C02/合规新功能: structure / ocr / photo_associate / plan_template 的数据侧支撑。
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import sqlite3
+import struct
+import threading
+import uuid
+
+import rag
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+SCHEMA_PATH = os.path.join(HERE, "schema.sql")
+
+# T02：所有写操作共用的最小并发锁（线程安全；不跨进程，不引入鉴权）。
+WRITE_LOCK = threading.RLock()
+
+# 当前 schema 里「后加的列」清单：旧库缺哪个就 ALTER 补哪个。
+# CREATE TABLE IF NOT EXISTS 不会给已存在的表加列，所以必须显式补齐。
+_ADDED_COLUMNS = {
+    "chunk": {
+        "course": "TEXT DEFAULT ''", "chapter": "TEXT DEFAULT ''",
+        "kp_id": "TEXT", "kp_name": "TEXT DEFAULT ''", "difficulty": "TEXT DEFAULT ''",
+        "source": "TEXT DEFAULT ''", "version": "TEXT DEFAULT 'v1'",
+        "page": "INTEGER DEFAULT 0", "ord": "INTEGER DEFAULT 0",
+        "confidence": "REAL DEFAULT 1.0",
+    },
+    "knowledge_point": {
+        "prereq": "TEXT DEFAULT ''", "related_courses": "TEXT DEFAULT ''",
+        "difficulty": "TEXT DEFAULT ''", "source": "TEXT DEFAULT ''", "version": "TEXT DEFAULT 'v1'",
+    },
+    "question": {
+        "kp_id": "TEXT", "qtype": "TEXT DEFAULT ''", "difficulty": "TEXT DEFAULT ''",
+        "source": "TEXT DEFAULT ''", "version": "TEXT DEFAULT 'v1'",
+    },
+    "mastery_record": {
+        "kp_id": "TEXT",
+        "qid": "TEXT",
+        "wrong_answer": "TEXT DEFAULT ''",
+        "error_type": "TEXT DEFAULT ''",
+        "first_cause": "TEXT DEFAULT ''",
+        "review_count": "INTEGER DEFAULT 0",
+        "mastery_status": "TEXT DEFAULT '未掌握'",
+        "reason": "TEXT DEFAULT ''",
+        "revoked": "INTEGER DEFAULT 0",
+    },
+}
+
+
+def db_path() -> str:
+    """惰性解析数据库路径（换库/测试不必重开进程）。"""
+    return os.environ.get("STUDYFLOW_DB") or os.path.join(HERE, "data", "kb.sqlite3")
+
+
+def _connect() -> sqlite3.Connection:
+    path = db_path()
+    parent = os.path.dirname(path)
+    if parent:
+        os.makedirs(parent, exist_ok=True)
+    conn = sqlite3.connect(path)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA foreign_keys=ON")
+    return conn
+
+
+def _migrate(conn: sqlite3.Connection) -> list[str]:
+    """把旧库补齐到当前 schema（补列；FK 约束在新建库由 schema.sql 声明）。"""
+    applied: list[str] = []
+    for table, cols in _ADDED_COLUMNS.items():
+        exists = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type=? AND name=?", ("table", table)
+        ).fetchone()
+        if not exists:
+            continue
+        have = {r[1] for r in conn.execute(f"PRAGMA table_info({table})")}
+        for col, ddl in cols.items():
+            if col not in have:
+                conn.execute(f"ALTER TABLE {table} ADD COLUMN {col} {ddl}")
+                applied.append(f"{table}.{col}")
+    conn.commit()
+    return applied
+
+
+def init_db(conn: sqlite3.Connection | None = None) -> list[str]:
+    """建库/升级：先补列再建表/索引（旧库缺 kp_id 时直接建索引会报错）。"""
+    own = conn is None
+    conn = conn or _connect()
+    applied = _migrate(conn)
+    with WRITE_LOCK:
+        with open(SCHEMA_PATH, "r", encoding="utf-8") as f:
+            conn.executescript(f.read())
+        conn.commit()
+    if own:
+        conn.close()
+    return applied
+
+
+# ---- P02：向量二进制编解码（float32 小端，紧凑、跨版本可读） ----------------
+
+def encode_vec(vec) -> bytes:
+    """list[float] → bytes（float32）。256 维 = 1024 B，比 JSON ~2555 B 小 ~2.5×。"""
+    return struct.pack("<%df" % len(vec), *vec)
+
+
+def decode_vec(raw) -> list[float]:
+    """兼容读：bytes/float32 blob 与旧 JSON 文本数组都支持。"""
+    if isinstance(raw, (bytes, bytearray, memoryview)):
+        b = bytes(raw)
+        n = len(b) // 4
+        return list(struct.unpack("<%df" % n, b[: n * 4]))
+    if isinstance(raw, str):
+        return json.loads(raw)
+    raise TypeError("unsupported vec storage type: %s" % type(raw).__name__)
+
+
+def _pack_vec(vec) -> bytes:
+    return encode_vec(vec)
+
+
+# ---- corpus / ingest / search ----------------------------------------------
+
+def normalize_corpus(corpus) -> list[str] | None:
+    """把前端传来的 corpus 归一成 doc_id 列表。
+
+    None / "" / [] → None（全库）；字符串 → [字符串]；
+    [{doc_id|id|title}] 数组 → 提取 doc_id（C06：解析数组）。
+    """
+    if corpus in (None, "", [], {}):
+        return None
+    if isinstance(corpus, str):
+        return [corpus]
+    if isinstance(corpus, (list, tuple)):
+        out: list[str] = []
+        for it in corpus:
+            if isinstance(it, str):
+                out.append(it)
+            elif isinstance(it, dict):
+                for k in ("doc_id", "id", "title"):
+                    v = it.get(k)
+                    if isinstance(v, str) and v:
+                        out.append(v)
+                        break
+        return out or None
+    return None
+
+
+def ingest_document(
+    doc_id: str,
+    text: str,
+    *,
+    course: str = "",
+    chapter: str = "",
+    kp_name: str = "",
+    kp_id: str = "",
+    difficulty: str = "",
+    source: str = "",
+    version: str = "v1",
+    confidence: float = 1.0,
+    conn: sqlite3.Connection | None = None,
+) -> dict:
+    own = conn is None
+    conn = conn or _connect()
+    emb = rag.HashingEmbedder()
+    with WRITE_LOCK:
+        conn.execute("DELETE FROM chunk_vec WHERE chunk_id IN (SELECT id FROM chunk WHERE doc_id=?)", (doc_id,))
+        conn.execute("DELETE FROM chunk WHERE doc_id=?", (doc_id,))
+
+        pieces = rag.chunk_text(text)
+        n = 0
+        for p in pieces:
+            cur = conn.execute(
+                """INSERT INTO chunk (doc_id,course,chapter,kp_id,kp_name,difficulty,source,version,page,ord,confidence,text)
+                   VALUES (?,?,?,?,?,?,?,?,?,?,?,?)""",
+                (doc_id, course, chapter, kp_id or None, kp_name, difficulty, source, version,
+                 p["page"], p["ord"], confidence, p["text"]),
+            )
+            cid = cur.lastrowid
+            vec = emb.embed(f"{kp_name} {chapter} {p['text']}")
+            conn.execute(
+                "INSERT INTO chunk_vec (chunk_id,dim,vec) VALUES (?,?,?)",
+                (cid, len(vec), sqlite3.Binary(_pack_vec(vec))),
+            )
+            n += 1
+        conn.commit()
+    result = {"doc_id": doc_id, "chunks": n, "embedder": emb.name}
+    if own:
+        conn.close()
+    return result
+
+
+def ingest_file(path: str, **meta) -> dict:
+    with open(path, "r", encoding="utf-8") as f:
+        text = f.read()
+    doc_id = meta.pop("doc_id", None) or os.path.splitext(os.path.basename(path))[0]
+    return ingest_document(doc_id, text, **meta)
+
+
+def _row_to_item(r: sqlite3.Row, score: float | None = None) -> dict:
+    meta_bits = [r["source"] or r["doc_id"]]
+    if r["page"]:
+        meta_bits.append(f"第 {r['page']} 页")
+    if score is not None:
+        meta_bits.append(f"相似度 {score:.3f}")
+    s = None if score is None else round(score, 4)
+    hit = r["text"][:180]
+    return {
+        "title": r["kp_name"] or r["chapter"] or r["doc_id"],
+        "meta": " · ".join(meta_bits),
+        "hit": hit,
+        "tag": r["kp_name"] or r["chapter"] or "",
+        # C04: score / match 正式字段（下划线版本保留兼容）
+        "score": s,
+        "match": hit,
+        "_score": s,
+        "_doc_id": r["doc_id"],
+        "_page": r["page"],
+        "_ord": r["ord"],
+        # B07: 块级置信度（<0.8 由前端标黄）
+        "confidence": r["confidence"] if "confidence" in r.keys() else 1.0,
+    }
+
+
+DEFAULT_MIN_SCORE = 0.15
+
+
+def search(
+    query: str,
+    corpus=None,
+    k: int = 5,
+    conn: sqlite3.Connection | None = None,
+    min_score: float | None = None,
+) -> list[dict]:
+    """返回 [{title, meta, hit, tag, score, match, ...}]，与 MockRAG.search 兼容（新增字段不破坏渲染）。
+
+    - 无命中返回 []（让前端「没找到就回退」能触发）；
+    - 空 query 按 ord 返回前 k 块（浏览语义，不受阈值限制）；
+    - corpus 过滤后为空时退化全库并标记 _corpus_fallback，不静默返回空。
+    """
+    own = conn is None
+    conn = conn or _connect()
+    doc_ids = normalize_corpus(corpus)
+    threshold = DEFAULT_MIN_SCORE if min_score is None else float(min_score)
+
+    where, params = "", ()
+    if doc_ids:
+        where = " WHERE c.doc_id IN (%s)" % ",".join("?" * len(doc_ids))
+        params = tuple(doc_ids)
+
+    q = (query or "").strip()
+    if not q:
+        rows = conn.execute(
+            f"SELECT c.* FROM chunk c{where} ORDER BY c.doc_id, c.ord LIMIT ?", params + (k,)
+        ).fetchall()
+        out = [_row_to_item(r) for r in rows]
+        if own:
+            conn.close()
+        return out
+
+    emb = rag.HashingEmbedder()
+    qv = emb.embed(q)
+    rows = conn.execute(
+        f"SELECT c.*, v.vec AS vec FROM chunk c JOIN chunk_vec v ON v.chunk_id=c.id{where}", params
+    ).fetchall()
+
+    fallback = False
+    if not rows and doc_ids:
+        fallback = True
+        rows = conn.execute(
+            "SELECT c.*, v.vec AS vec FROM chunk c JOIN chunk_vec v ON v.chunk_id=c.id"
+        ).fetchall()
+
+    scored = [(rag.cosine(qv, decode_vec(r["vec"])), r) for r in rows]
+    scored.sort(key=lambda x: x[0], reverse=True)
+
+    hits = [(s, r) for s, r in scored if s >= threshold]
+    out = [_row_to_item(r, s) for s, r in hits[:k]]
+    if fallback:
+        for it in out:
+            it["_corpus_fallback"] = True
+    if own:
+        conn.close()
+    return out
+
+
+def stats(conn: sqlite3.Connection | None = None) -> dict:
+    own = conn is None
+    conn = conn or _connect()
+    q = lambda s: conn.execute(s).fetchone()[0]
+    out = {
+        "chunks": q("SELECT COUNT(*) FROM chunk"),
+        "docs": q("SELECT COUNT(DISTINCT doc_id) FROM chunk"),
+        "knowledge_point": q("SELECT COUNT(*) FROM knowledge_point"),
+        "question": q("SELECT COUNT(*) FROM question"),
+        "mastery_record": q("SELECT COUNT(*) FROM mastery_record"),
+        "db": db_path(),
+    }
+    if own:
+        conn.close()
+    return out
+
+
+# ---- T01：三核心对象 CRUD ---------------------------------------------------
+
+_KP_FIELDS = ("course", "chapter", "name", "prereq", "related_courses", "difficulty", "source", "version")
+
+
+def list_knowledge_points() -> list[dict]:
+    conn = _connect()
+    rows = conn.execute("SELECT * FROM knowledge_point ORDER BY id").fetchall()
+    conn.close()
+    return [dict(r) for r in rows]
+
+
+def get_knowledge_point(kp_id: str) -> dict | None:
+    conn = _connect()
+    r = conn.execute("SELECT * FROM knowledge_point WHERE id=?", (kp_id,)).fetchone()
+    conn.close()
+    return dict(r) if r else None
+
+
+def add_knowledge_point(kp_id: str, course: str, chapter: str, name: str, **kw) -> str:
+    """B02：UPSERT 而非 INSERT OR REPLACE —— 不删除旧行，chunk.kp_id 关联得以保留。"""
+    conn = _connect()
+    with WRITE_LOCK:
+        conn.execute(
+            """INSERT INTO knowledge_point (id,course,chapter,name,prereq,related_courses,difficulty,source,version)
+               VALUES (?,?,?,?,?,?,?,?,?)
+               ON CONFLICT(id) DO UPDATE SET
+                 course=excluded.course, chapter=excluded.chapter, name=excluded.name,
+                 prereq=excluded.prereq, related_courses=excluded.related_courses,
+                 difficulty=excluded.difficulty, source=excluded.source, version=excluded.version""",
+            (kp_id, course, chapter, name, kw.get("prereq", ""), kw.get("related_courses", ""),
+             kw.get("difficulty", ""), kw.get("source", ""), kw.get("version", "v1")),
+        )
+        conn.commit()
+    conn.close()
+    return kp_id
+
+
+def update_knowledge_point(kp_id: str, patch: dict) -> bool:
+    return _update("knowledge_point", "id", kp_id, patch,
+                   ("course", "chapter", "name", "prereq", "related_courses", "difficulty", "source", "version"))
+
+
+def delete_knowledge_point(kp_id: str) -> bool:
+    return _delete("knowledge_point", "id", kp_id)
+
+
+_Q_FIELDS = ("kp_id", "stem", "qtype", "difficulty", "source", "version")
+
+
+def list_questions() -> list[dict]:
+    conn = _connect()
+    rows = conn.execute("SELECT * FROM question ORDER BY id").fetchall()
+    conn.close()
+    return [dict(r) for r in rows]
+
+
+def get_question(qid: str) -> dict | None:
+    conn = _connect()
+    r = conn.execute("SELECT * FROM question WHERE id=?", (qid,)).fetchone()
+    conn.close()
+    return dict(r) if r else None
+
+
+def add_question(qid: str, kp_id: str, stem: str, **kw) -> str:
+    conn = _connect()
+    with WRITE_LOCK:
+        conn.execute(
+            """INSERT INTO question (id,kp_id,stem,qtype,difficulty,source,version)
+               VALUES (?,?,?,?,?,?,?)""",
+            (qid, kp_id or None, stem, kw.get("qtype", ""), kw.get("difficulty", ""),
+             kw.get("source", ""), kw.get("version", "v1")),
+        )
+        conn.commit()
+    conn.close()
+    return qid
+
+
+def update_question(qid: str, patch: dict) -> bool:
+    return _update("question", "id", qid, patch, _Q_FIELDS)
+
+
+def delete_question(qid: str) -> bool:
+    return _delete("question", "id", qid)
+
+
+_M_FIELDS = (
+    "qid", "kp_id", "wrong_answer", "error_type", "difficulty", "first_cause",
+    "review_count", "mastery_status", "correct", "score", "stuck_sec", "note", "reason", "revoked",
+)
+
+
+def list_mastery_records(include_revoked: bool = False) -> list[dict]:
+    conn = _connect()
+    sql = "SELECT * FROM mastery_record"
+    if not include_revoked:
+        sql += " WHERE COALESCE(revoked,0)=0"
+    sql += " ORDER BY created_at DESC"
+    rows = conn.execute(sql).fetchall()
+    conn.close()
+    return [dict(r) for r in rows]
+
+
+def get_mastery_record(rid: str) -> dict | None:
+    conn = _connect()
+    r = conn.execute("SELECT * FROM mastery_record WHERE id=?", (rid,)).fetchone()
+    conn.close()
+    return dict(r) if r else None
+
+
+def add_mastery(kp_id: str, correct: bool, score: float = 0.0, stuck_sec: int = 0,
+                note: str = "", qid: str = "", **kw) -> str:
+    rid = kw.pop("id", None) or uuid.uuid4().hex[:12]
+    conn = _connect()
+    with WRITE_LOCK:
+        conn.execute(
+            """INSERT INTO mastery_record
+               (id,kp_id,qid,correct,score,stuck_sec,note,wrong_answer,error_type,difficulty,
+                first_cause,review_count,mastery_status,reason,revoked)
+               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+            (rid, kp_id or None, qid or None, 1 if correct else 0, score, stuck_sec, note,
+             kw.get("wrong_answer", ""), kw.get("error_type", ""), kw.get("difficulty", ""),
+             kw.get("first_cause", ""), int(kw.get("review_count", 0)), kw.get("mastery_status", "未掌握"),
+             kw.get("reason", ""), int(kw.get("revoked", 0))),
+        )
+        conn.commit()
+    conn.close()
+    return rid
+
+
+def update_mastery_record(rid: str, patch: dict) -> bool:
+    return _update("mastery_record", "id", rid, patch, _M_FIELDS)
+
+
+def delete_mastery_record(rid: str) -> bool:
+    return _delete("mastery_record", "id", rid)
+
+
+def _update(table: str, key: str, value: str, patch: dict, allowed) -> bool:
+    fields = [f for f in allowed if f in patch]
+    if not fields:
+        return False
+    sets = ",".join(f"{f}=?" for f in fields)
+    conn = _connect()
+    with WRITE_LOCK:
+        cur = conn.execute(f"UPDATE {table} SET {sets} WHERE {key}=?", tuple(patch[f] for f in fields) + (value,))
+        conn.commit()
+        ok = cur.rowcount > 0
+    conn.close()
+    return ok
+
+
+def _delete(table: str, key: str, value: str) -> bool:
+    conn = _connect()
+    with WRITE_LOCK:
+        cur = conn.execute(f"DELETE FROM {table} WHERE {key}=?", (value,))
+        conn.commit()
+        ok = cur.rowcount > 0
+    conn.close()
+    return ok
+
+
+# ---- C01/C02/合规新功能的数据支撑 ------------------------------------------
+
+def stored_chunks(limit: int = 200) -> list[dict]:
+    """给 /structure 用：从库里取块，带溯源三元组与置信度。"""
+    conn = _connect()
+    rows = conn.execute(
+        "SELECT doc_id,course,chapter,kp_id,kp_name,page,ord,confidence,text FROM chunk "
+        "ORDER BY doc_id,ord LIMIT ?", (limit,)
+    ).fetchall()
+    conn.close()
+    return [dict(r) for r in rows]
+
+
+def photo_candidates(text: str, limit: int = 5) -> list[dict]:
+    """拍照联想前半段：仅用本地已有的知识点做字符串匹配，零网络、零外部数据。
+
+    返回候选知识点 + 命中依据（哪些本地块含该词），needs_confirm 由 server 层置 true。
+    """
+    text = (text or "").strip()
+    if not text:
+        return []
+    conn = _connect()
+    rows = conn.execute(
+        """SELECT kp.id, kp.name, kp.course, kp.chapter,
+                  COUNT(c.id) AS chunk_hits, MIN(c.page) AS sample_page
+           FROM knowledge_point kp LEFT JOIN chunk c ON c.kp_id=kp.id
+          WHERE kp.name LIKE ? OR c.text LIKE ?
+          GROUP BY kp.id ORDER BY chunk_hits DESC LIMIT ?""",
+        (f"%{text}%", f"%{text}%", limit),
+    ).fetchall()
+    conn.close()
+    return [dict(r) for r in rows]
+
+
+def auto_capture_wrong(kp_id: str, *, reason: str, qid: str = "", wrong_answer: str = "",
+                       error_type: str = "", first_cause: str = "", difficulty: str = "",
+                       score: float = 0.0, note: str = "") -> str:
+    """可解释（reason）+ 可撤销（revoked=0，可 PATCH 置 1）+ 可修正（PUT/PATCH）。"""
+    return add_mastery(
+        kp_id, False, score=score, qid=qid, note=note,
+        wrong_answer=wrong_answer, error_type=error_type, difficulty=difficulty,
+        first_cause=first_cause, reason=reason,
+    )
+
+
+# 兼容旧调用名
+add_mastery_record = add_mastery
