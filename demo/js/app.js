@@ -706,5 +706,11 @@ function init(){
   if(DEGRADE) log("演示降级开关已启用：?degrade=" + DEGRADE + "（用于展示可见降级创新点）");
   log("[S4–S5] 原型就绪 · 模式=" + MODE + " · H5 仅原型，内核运行于移动端外壳");
 }
-document.addEventListener("DOMContentLoaded", init);
+// 启动：app.js 由 index.html 的装载器异步注入，可能晚于 DOMContentLoaded；
+// 若 DOM 已就绪则直接 init，否则等事件（F-boot：修复「点不动」——按钮未绑定的竞态）
+if (document.readyState === 'loading') {
+  document.addEventListener('DOMContentLoaded', init);
+} else {
+  init();
+}
 })();
