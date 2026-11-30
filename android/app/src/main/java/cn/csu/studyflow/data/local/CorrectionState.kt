@@ -1,8 +1,8 @@
 package cn.csu.studyflow.data.local
 
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateMapOf
-import androidx.compose.runtime.mutableStateSetOf
-import androidx.compose.runtime.saveable.mapSaver
+import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.Composable
 import cn.csu.studyflow.data.model.Chunk
@@ -19,9 +19,9 @@ import cn.csu.studyflow.data.model.Chunk
  *
  * 不编造实测数据；所有编辑都是用户本地行为。
  */
-class CorrectionState private constructor(
+class CorrectionState internal constructor(
     val edits: androidx.compose.runtime.snapshots.SnapshotStateMap<String, String>,
-    val corrected: androidx.compose.runtime.snapshots.SnapshotStateSet<String>,
+    val corrected: androidx.compose.runtime.snapshots.SnapshotStateList<String>,
 ) {
     /** 取展示文本：若用户改过则显示改后文本，否则原文 */
     fun displayText(chunk: Chunk): String = edits[chunk.id] ?: chunk.text
@@ -50,21 +50,27 @@ class CorrectionState private constructor(
     }
 
     companion object {
-        val Saver = mapSaver(
+        // 注意：不能用 mapSaver 直接存普通 Map——mapSaver 底层走 listSaver，
+        // 返回的 LinkedHashMap 不在 canBeSaved 白名单里，运行时会抛 "item can't be saved"。
+        // 这里编码成 ArrayList<String>（"id\u0000text" 对）+ ArrayList<String>（修正 id 集）。
+        val Saver = listSaver<CorrectionState, Any>(
             save = { state ->
-                mapOf(
-                    "edits" to state.edits.toMap(),
-                    "corrected" to state.corrected.toSet(),
-                )
+                val pairs = state.edits.toMap().map { (k, v) -> "$k\u0000$v" }
+                listOf(ArrayList(pairs), ArrayList(state.corrected.toSet()))
             },
-            restore = { map ->
+            restore = { list ->
                 @Suppress("UNCHECKED_CAST")
-                val edits = (map["edits"] as? Map<String, String>) ?: emptyMap()
+                val pairs = (list.getOrNull(0) as? List<String>) ?: emptyList()
                 @Suppress("UNCHECKED_CAST")
-                val corrected = (map["corrected"] as? Set<String>) ?: emptySet()
+                val corrected = (list.getOrNull(1) as? List<String>) ?: emptyList()
                 CorrectionState(
-                    mutableStateMapOf<String, String>().apply { putAll(edits) },
-                    mutableStateSetOf<String>().apply { addAll(corrected) },
+                    mutableStateMapOf<String, String>().apply {
+                        pairs.forEach { p ->
+                            val i = p.indexOf('\u0000')
+                            if (i > 0) put(p.substring(0, i), p.substring(i + 1))
+                        }
+                    },
+                    mutableStateListOf<String>().apply { addAll(corrected) },
                 )
             },
         )
@@ -73,5 +79,5 @@ class CorrectionState private constructor(
 
 @Composable
 fun rememberCorrectionState(): CorrectionState = rememberSaveable(saver = CorrectionState.Saver) {
-    CorrectionState(mutableStateMapOf(), mutableStateSetOf())
+    CorrectionState(mutableStateMapOf(), mutableStateListOf())
 }

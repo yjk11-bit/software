@@ -1,6 +1,7 @@
 package cn.csu.studyflow.ui.components
 
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -94,10 +95,13 @@ fun ChunkDetailDialog(
             }) { Text("保存修正 / 确认") }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text("关闭") }
+            // M3 1.3 的 AlertDialog 没有 neutralButton 槽；撤销放在 text 列内
+            Row {
+                if (edited || corrected) {
+                    TextButton(onClick = { corrections.undo(chunk.id); onDismiss() }) { Text("撤销") }
+                }
+                TextButton(onClick = onDismiss) { Text("关闭") }
+            }
         },
-        neutralButton = if (edited || corrected) {
-            { TextButton(onClick = { corrections.undo(chunk.id); onDismiss() }) { Text("撤销") } }
-        } else null,
     )
 }
