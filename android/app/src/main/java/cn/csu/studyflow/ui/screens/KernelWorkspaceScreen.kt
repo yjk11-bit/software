@@ -14,9 +14,12 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -24,6 +27,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Tab
 import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
@@ -118,7 +122,7 @@ fun KernelWorkspaceScreen(scene: Scene, onOpenHandwriting: () -> Unit) {
             }
         }
         when (tab) {
-            0 -> CaptureTab(bridge, segments, onOpenHandwriting, scope)
+            0 -> CaptureTab(scene, bridge, segments, onOpenHandwriting, scope)
             1 -> StructureTab(bridge, segments, scope)
             2 -> KnowledgeTab(scene, bridge, scope)
             3 -> MistakeVerifyTab(scene)
@@ -130,6 +134,7 @@ fun KernelWorkspaceScreen(scene: Scene, onOpenHandwriting: () -> Unit) {
 // ---- ① 采集：拍照 / 手写 / 文字 --------------------------------------------
 @Composable
 private fun CaptureTab(
+    scene: Scene,
     bridge: StudyFlowBridgeImpl,
     segments: SnapshotStateList<RecognizedSegment>,
     onOpenHandwriting: () -> Unit,
@@ -138,6 +143,18 @@ private fun CaptureTab(
     var typed by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
     var last by remember { mutableStateOf<RecognizedSegment?>(null) }
+    // 拍照入库联想（本地，无联网）：确认/拒绝的候选知识点
+    val confirmedKps = remember { mutableStateListOf<String>() }
+    val rejectedKps = remember { mutableStateListOf<String>() }
+    // 本地关键词匹配：无联网；名称子串命中即候选，未命中给前 3 个兜底候选
+    val lastText = last?.text ?: ""
+    val candidates = remember(lastText, scene.id) {
+        if (lastText.isBlank()) emptyList()
+        else {
+            val hit = scene.points.filter { p -> p.name.length >= 2 && lastText.contains(p.name) }
+            if (hit.isNotEmpty()) hit else scene.points.take(3)
+        }
+    }
     val pickImage = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
         if (uri != null && typed.isNotBlank()) {
             busy = true
@@ -190,6 +207,52 @@ private fun CaptureTab(
                                 if (seg.degraded) TagChip("降级结果", Color(0xFFFFF3CD))
                             }
                         }
+                    }
+                }
+            }
+        }
+        // 拍照入库联想（合规新功能②）：本地关键词匹配候选知识点，逐条确认/拒绝，无联网
+        if (last != null && candidates.isNotEmpty()) {
+            item {
+                SectionCard(title = "联想知识点（本地匹配 · 无联网 · 逐条确认/拒绝）") {
+                    candidates.forEach { p ->
+                        val state = when {
+                            p.id in confirmedKps -> "confirmed"
+                            p.id in rejectedKps -> "rejected"
+                            else -> "pending"
+                        }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = p.name,
+                                style = MaterialTheme.typography.bodyMedium,
+                                modifier = Modifier.weight(1f),
+                            )
+                            when (state) {
+                                "confirmed" -> TagChip("已确认挂接", Color(0xFFD7EFD7))
+                                "rejected" -> TagChip("已拒绝", Color(0xFFF7D8D8))
+                                else -> {
+                                    OutlinedButton(onClick = {
+                                        confirmedKps.add(p.id); rejectedKps.remove(p.id)
+                                    }) { Text("确认") }
+                                    Spacer(Modifier.padding(horizontal = 3.dp))
+                                    OutlinedButton(onClick = {
+                                        rejectedKps.add(p.id); confirmedKps.remove(p.id)
+                                    }) { Text("拒绝") }
+                                }
+                            }
+                        }
+                    }
+                    if (confirmedKps.isNotEmpty()) {
+                        Text(
+                            "已确认挂接 ${confirmedKps.size} 个知识点（本地状态，未上传）",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
                     }
                 }
             }
@@ -332,33 +395,165 @@ private fun KnowledgeTab(scene: Scene, bridge: StudyFlowBridgeImpl, scope: kotli
     }
 }
 
-// ---- ④ 错题验证：八字段 + 掌握度，不碰权重草案 ----------------------------
+// ---- ④ 错题验证：可交互面板（增删改合并 + 自动捕获可撤销），不碰权重草案 ----
 @Composable
 private fun MistakeVerifyTab(scene: Scene) {
-    val verified = remember { mutableStateListOf<String>() }
+    val records = remember { mutableStateListOf<MistakeRecord>().apply { addAll(scene.mistakes) } }
+    val autoIds = remember { mutableStateListOf<String>() }   // 自动捕获的记录（可撤销）
+    val selected = remember { mutableStateListOf<String>() }  // 合并勾选
+    var editTarget by remember { mutableStateOf<MistakeRecord?>(null) }
+    var showAdd by remember { mutableStateOf(false) }
+
     LazyColumn(Modifier.fillMaxWidth(), contentPadding = PaddingValues(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         item {
-            Text("错题验证：逐条确认掌握情况（仅本地状态；错题权重公式是「待商量草案·数值勿改」，此处不计算）。",
+            Text(
+                "错题本（本地面板）：增删改合并 + 自动捕获入本（可解释、可撤销）；八字段按契约；错题权重公式是「待商量草案·数值勿改」，此处不计算。",
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
-        items(scene.mistakes, key = { it.id }) { m: MistakeRecord ->
+        item {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(onClick = { showAdd = true }) { Text("＋ 添加错题") }
+                OutlinedButton(onClick = {
+                    // 自动捕获演示：模拟采集侧触发（可解释：来源=采集侧；可撤销）
+                    val n = autoIds.size + 1
+                    val kp = scene.points.firstOrNull()
+                    val auto = MistakeRecord(
+                        id = "auto-$n", qid = null,
+                        questionText = "自动捕获：${kp?.name ?: "未命名知识点"} 的课堂疑问",
+                        wrongAnswer = "-", errorType = "待确认",
+                        kpId = kp?.id ?: "", difficulty = "中",
+                        firstCause = "自动捕获（采集侧触发）", reviewCount = 0,
+                        masteryStatus = "未掌握", score = 0.3f,
+                    )
+                    records.add(auto); autoIds.add(auto.id)
+                }) { Text("自动捕获演示") }
+                if (selected.size >= 2) {
+                    OutlinedButton(onClick = {
+                        val picked = records.filter { it.id in selected }
+                        val base = picked.first()
+                        val merged = base.copy(
+                            questionText = picked.joinToString(" ＋ ") { it.questionText },
+                            reviewCount = picked.maxOf { it.reviewCount },
+                        )
+                        val baseIdx = records.indexOfFirst { it.id == base.id }
+                        records.removeAll { it.id in selected }
+                        records.add(baseIdx.coerceAtMost(records.size), merged)
+                        selected.clear()
+                    }) { Text("合并所选（${selected.size}）") }
+                }
+            }
+        }
+        items(records, key = { it.id }) { m: MistakeRecord ->
             Card(Modifier.fillMaxWidth()) {
-                Column(Modifier.padding(10.dp)) {
-                    Text(m.questionText, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        TagChip("错因 ${m.errorType}")
-                        TagChip("复习 ${m.reviewCount} 次")
-                        TagChip("掌握度 ${(m.score * 100).toInt()}%")
-                        if (m.id in verified) TagChip("已验证", Color(0xFFD7EFD7))
+                Row(Modifier.padding(start = 4.dp, top = 4.dp, bottom = 4.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(
+                        checked = m.id in selected,
+                        onCheckedChange = { c ->
+                            if (c) selected.add(m.id) else selected.remove(m.id)
+                        },
+                    )
+                    Column(Modifier.weight(1f)) {
+                        Text(m.questionText, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            TagChip("错因 ${m.errorType}")
+                            TagChip("知识点 ${m.kpId}")
+                            TagChip("难度 ${m.difficulty}")
+                            TagChip("复习 ${m.reviewCount} 次")
+                            when (m.masteryStatus) {
+                                "已掌握" -> TagChip(m.masteryStatus, Color(0xFFD7EFD7))
+                                "模糊" -> TagChip(m.masteryStatus, Color(0xFFFFF3CD))
+                                else -> TagChip(m.masteryStatus, Color(0xFFF7D8D8))
+                            }
+                            if (m.id in autoIds) TagChip("自动捕获", Color(0xFFE3E0F5))
+                        }
+                        Text("错答：${m.wrongAnswer} · 掌握度 ${(m.score * 100).toInt()}%",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        OutlinedButton(onClick = { if (m.id !in verified) verified.add(m.id) }) { Text("验证通过") }
-                        OutlinedButton(onClick = { verified.remove(m.id) }) { Text("仍需复习") }
+                    Column {
+                        TextButton(onClick = { editTarget = m }) { Text("编辑") }
+                        TextButton(onClick = {
+                            if (m.id in autoIds) {
+                                records.remove(m); autoIds.remove(m.id); selected.remove(m.id)
+                            } else {
+                                records.remove(m); selected.remove(m.id)
+                            }
+                        }) { Text("删除") }
+                        if (m.id in autoIds) {
+                            TextButton(onClick = {
+                                records.remove(m); autoIds.remove(m.id); selected.remove(m.id)
+                            }) { Text("撤销捕获") }
+                        }
                     }
                 }
             }
         }
     }
+
+    if (showAdd) {
+        MistakeEditDialog(
+            title = "添加错题",
+            initial = null,
+            onConfirm = { q, err, cause, status ->
+                val kp = scene.points.firstOrNull()
+                records.add(MistakeRecord(
+                    id = "wb-" + (records.size + 1), qid = null, questionText = q,
+                    wrongAnswer = "-", errorType = err, kpId = kp?.id ?: "",
+                    difficulty = "中", firstCause = cause, reviewCount = 0,
+                    masteryStatus = status, score = 0.3f,
+                ))
+                showAdd = false
+            },
+            onDismiss = { showAdd = false },
+        )
+    }
+    editTarget?.let { m ->
+        MistakeEditDialog(
+            title = "编辑错题",
+            initial = m,
+            onConfirm = { q, err, cause, status ->
+                val idx = records.indexOfFirst { it.id == m.id }
+                if (idx >= 0) records[idx] = m.copy(questionText = q, errorType = err, firstCause = cause, masteryStatus = status)
+                editTarget = null
+            },
+            onDismiss = { editTarget = null },
+        )
+    }
+}
+
+/** 增/改共用的错题编辑弹窗（本地状态） */
+@Composable
+private fun MistakeEditDialog(
+    title: String,
+    initial: MistakeRecord?,
+    onConfirm: (q: String, err: String, cause: String, status: String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var q by remember { mutableStateOf(initial?.questionText ?: "") }
+    var err by remember { mutableStateOf(initial?.errorType ?: "概念错") }
+    var cause by remember { mutableStateOf(initial?.firstCause ?: "") }
+    var status by remember { mutableStateOf(initial?.masteryStatus ?: "未掌握") }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(title) },
+        text = {
+            Column {
+                OutlinedTextField(q, { q = it }, label = { Text("题干") }, modifier = Modifier.fillMaxWidth())
+                Spacer(Modifier.height(6.dp))
+                OutlinedTextField(err, { err = it }, label = { Text("错误类型（概念错/计算错/审题错/漏步/表达不清）") }, modifier = Modifier.fillMaxWidth())
+                Spacer(Modifier.height(6.dp))
+                OutlinedTextField(cause, { cause = it }, label = { Text("首次错因") }, modifier = Modifier.fillMaxWidth())
+                Spacer(Modifier.height(6.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf("未掌握", "模糊", "已掌握").forEach { s ->
+                        FilterChip(selected = status == s, onClick = { status = s }, label = { Text(s) })
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = { onConfirm(q.trim(), err.trim(), cause.trim(), status) }) { Text("保存") } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },
+    )
 }
 
 // ---- ⑤ 跨设备接续：显式确认 ----------------------------------------------

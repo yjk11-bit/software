@@ -113,11 +113,62 @@ private fun ReviewQueue(scene: Scene) {
 }
 
 @Composable
+private fun TemplateStep(title: String, detail: String) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = title,
+            style = MaterialTheme.typography.bodyMedium,
+            fontWeight = FontWeight.SemiBold,
+            color = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.padding(end = 8.dp),
+        )
+        Text(
+            text = detail,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.weight(1f),
+        )
+    }
+}
+
+@Composable
 private fun PlanList(scene: Scene) {
     LazyColumn(
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
+        item {
+            // 学习计划静态模板（S4 合规新功能③）：本地静态模板，不联网；文案口径待 D 定稿
+            Card(Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(12.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            text = "学习计划模板（静态 · 本地）",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.weight(1f),
+                        )
+                        TagChip("内容口径待 D 定稿")
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    TemplateStep("① 到期复习", "按掌握度与复习次数触发，错题到期即入今日复习队列")
+                    TemplateStep("② 25 分钟最小动作", "一次只做 25 分钟的最小复习动作，完成即打卡")
+                    TemplateStep("③ 卡住触发「懂停」", "卡住超过阈值时停下诊断（回看知识点/溯源），而不是硬刷题")
+                }
+            }
+        }
+        item {
+            Text(
+                text = "我的计划",
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.Bold,
+            )
+        }
         items(scene.plan, key = { it.title }) { item ->
             Card(Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(12.dp)) {

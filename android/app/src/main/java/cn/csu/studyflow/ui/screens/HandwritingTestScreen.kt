@@ -149,9 +149,9 @@ fun HandwritingTestScreen(
                             val change = ev.changes.firstOrNull { it.id == down.id } ?: break
                             if (mode >= 1) {
                                 // 历史点全量采样：不丢帧间点（低延迟方案①的核心）
+                                // HistoricalChange 只携带 position/uptimeMillis，无 pressure
                                 change.historical.forEach { h ->
                                     active.add(h.position)
-                                    pressures.add(h.pressure)
                                 }
                             }
                             active.add(change.position)
