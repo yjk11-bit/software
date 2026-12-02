@@ -18,7 +18,6 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.Checkbox
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
@@ -38,7 +37,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshots.SnapshotStateList
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -56,7 +54,9 @@ import cn.csu.studyflow.data.model.Scene
 import cn.csu.studyflow.data.model.chunksOf
 import cn.csu.studyflow.ui.components.ConfidenceBadge
 import cn.csu.studyflow.ui.components.SectionCard
+import cn.csu.studyflow.ui.components.StudyFlowProgressIndicator
 import cn.csu.studyflow.ui.components.TagChip
+import cn.csu.studyflow.ui.theme.semanticColors
 import kotlinx.coroutines.launch
 
 private const val PREF_NAME = "studyflow_settings"
@@ -195,7 +195,7 @@ private fun CaptureTab(
         }
         item {
             Column {
-                if (busy) CircularProgressIndicator()
+                if (busy) StudyFlowProgressIndicator()
                 last?.let { seg ->
                     Card(Modifier.fillMaxWidth()) {
                         Column(Modifier.padding(12.dp)) {
@@ -203,8 +203,8 @@ private fun CaptureTab(
                             Spacer(Modifier.height(4.dp))
                             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                 ConfidenceBadge(seg.confidence, false)
-                                if (isLowConfidence(seg.confidence)) TagChip("低置信 · 请核对", Color(0xFFFFF3CD))
-                                if (seg.degraded) TagChip("降级结果", Color(0xFFFFF3CD))
+                                if (isLowConfidence(seg.confidence)) TagChip("低置信 · 请核对", MaterialTheme.semanticColors.warningContainer)
+                                if (seg.degraded) TagChip("降级结果", MaterialTheme.semanticColors.warningContainer)
                             }
                         }
                     }
@@ -233,8 +233,8 @@ private fun CaptureTab(
                                 modifier = Modifier.weight(1f),
                             )
                             when (state) {
-                                "confirmed" -> TagChip("已确认挂接", Color(0xFFD7EFD7))
-                                "rejected" -> TagChip("已拒绝", Color(0xFFF7D8D8))
+                                "confirmed" -> TagChip("已确认挂接", MaterialTheme.semanticColors.successContainer)
+                                "rejected" -> TagChip("已拒绝", MaterialTheme.semanticColors.errorContainer)
                                 else -> {
                                     OutlinedButton(onClick = {
                                         confirmedKps.add(p.id); rejectedKps.remove(p.id)
@@ -302,7 +302,7 @@ private fun StructureTab(
         }
         item {
             Column {
-                if (busy) CircularProgressIndicator()
+                if (busy) StudyFlowProgressIndicator()
                 result?.let { r ->
                     Card(Modifier.fillMaxWidth()) {
                         Column(Modifier.padding(12.dp)) {
@@ -350,9 +350,9 @@ private fun KnowledgeTab(scene: Scene, bridge: StudyFlowBridgeImpl, scope: kotli
         }
         item {
             Column {
-                if (busy) CircularProgressIndicator()
+                if (busy) StudyFlowProgressIndicator()
                 if (searched && hits.isEmpty() && !busy) {
-                    Text("无命中（后端不可达或确无结果）· 已降级，未伪造数据。", style = MaterialTheme.typography.bodySmall, color = Color(0xFFB3261E))
+                    Text("无命中（后端不可达或确无结果）· 已降级，未伪造数据。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
                 }
                 hits.forEach { h ->
                     Card(Modifier.fillMaxWidth().padding(top = 4.dp)) {
@@ -366,7 +366,7 @@ private fun KnowledgeTab(scene: Scene, bridge: StudyFlowBridgeImpl, scope: kotli
                                 h.docId?.let { TagChip("doc $it") }
                                 h.ord?.let { TagChip("ord $it") }
                                 TagChip("相关度 ${"%.2f".format(h.score)}")
-                                if (h.degraded) TagChip("降级", Color(0xFFFFF3CD))
+                                if (h.degraded) TagChip("降级", MaterialTheme.semanticColors.warningContainer)
                             }
                             if (h.docId != null || h.page != null) {
                                 Text("溯源：到「资料库」按 P./ord 查原文；AI 结论不脱离原文展示。",
@@ -460,11 +460,11 @@ private fun MistakeVerifyTab(scene: Scene) {
                             TagChip("难度 ${m.difficulty}")
                             TagChip("复习 ${m.reviewCount} 次")
                             when (m.masteryStatus) {
-                                "已掌握" -> TagChip(m.masteryStatus, Color(0xFFD7EFD7))
-                                "模糊" -> TagChip(m.masteryStatus, Color(0xFFFFF3CD))
-                                else -> TagChip(m.masteryStatus, Color(0xFFF7D8D8))
+                                "已掌握" -> TagChip(m.masteryStatus, MaterialTheme.semanticColors.successContainer)
+                                "模糊" -> TagChip(m.masteryStatus, MaterialTheme.semanticColors.warningContainer)
+                                else -> TagChip(m.masteryStatus, MaterialTheme.semanticColors.errorContainer)
                             }
-                            if (m.id in autoIds) TagChip("自动捕获", Color(0xFFE3E0F5))
+                            if (m.id in autoIds) TagChip("自动捕获", MaterialTheme.semanticColors.infoContainer)
                         }
                         Text("错答：${m.wrongAnswer} · 掌握度 ${(m.score * 100).toInt()}%",
                             style = MaterialTheme.typography.labelSmall,
@@ -581,14 +581,14 @@ private fun HandoffTab(bridge: StudyFlowBridgeImpl, scope: kotlinx.coroutines.Co
         }
         item {
             Column {
-                if (busy) CircularProgressIndicator()
+                if (busy) StudyFlowProgressIndicator()
                 result?.let { r ->
                     Card(Modifier.fillMaxWidth()) {
                         Column(Modifier.padding(12.dp)) {
                             Text(if (r.ok) "接续成功（Mock）" else "接续失败", style = MaterialTheme.typography.titleSmall)
                             Text("通道：${r.via}", style = MaterialTheme.typography.bodySmall)
                             Text("时间：${r.timestamp}", style = MaterialTheme.typography.labelSmall)
-                            if (r.degraded) TagChip("降级 · 未接真机", Color(0xFFFFF3CD))
+                            if (r.degraded) TagChip("降级 · 未接真机", MaterialTheme.semanticColors.warningContainer)
                         }
                     }
                 }

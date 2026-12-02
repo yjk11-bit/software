@@ -30,7 +30,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
@@ -129,11 +128,13 @@ fun HandwritingTestScreen(
             modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp),
         )
         Spacer(Modifier.height(4.dp))
+        val ink = MaterialTheme.colorScheme.onSurface
+        val savedInk = MaterialTheme.colorScheme.outline
         Canvas(
             modifier = Modifier
                 .fillMaxWidth()
                 .weight(1f)
-                .background(Color.White)
+                .background(MaterialTheme.colorScheme.surface)
                 .pointerInput(mode) {
                     awaitEachGesture {
                         val down = awaitFirstDown(requireUnconsumed = false)
@@ -178,12 +179,11 @@ fun HandwritingTestScreen(
                     }
                 },
         ) {
-            val ink = Color(0xFF1A1A2E)
             val strokeStyle = Stroke(width = 4.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
 
-            // 已保存草稿用浅色描边展示（保存快照，不参与撤销/清屏）
+            // 已保存草稿用主题描边色展示（保存快照，不参与撤销/清屏）
             saved.forEach { pts ->
-                drawPath(buildPath(pts, 1), Color(0xFFB0BEC5), style = strokeStyle)
+                drawPath(buildPath(pts, 1), savedInk, style = strokeStyle)
             }
             finished.forEach { pts ->
                 drawPath(buildPath(pts, mode), ink, style = strokeStyle)

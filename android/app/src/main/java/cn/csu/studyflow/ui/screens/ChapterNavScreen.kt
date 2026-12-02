@@ -9,12 +9,14 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.Card
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -24,7 +26,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import cn.csu.studyflow.data.local.CorrectionState
@@ -35,6 +36,7 @@ import cn.csu.studyflow.data.model.chunksOf
 import cn.csu.studyflow.ui.components.ChunkDetailDialog
 import cn.csu.studyflow.ui.components.SourceRefChip
 import cn.csu.studyflow.ui.components.TagChip
+import cn.csu.studyflow.ui.theme.semanticColors
 
 /**
  * ② 章节/知识点导航：课程—章节—知识点三级组织
@@ -47,7 +49,7 @@ import cn.csu.studyflow.ui.components.TagChip
  */
 @Composable
 fun ChapterNavScreen(scene: Scene, wide: Boolean, corrections: CorrectionState) {
-    var selectedChapter by rememberSaveable { mutableStateOf(scene.chapterNames.firstOrNull() ?: "") }
+    var selectedChapter by rememberSaveable(scene.id) { mutableStateOf(scene.chapterNames.firstOrNull() ?: "") }
     var detail by remember { mutableStateOf<Chunk?>(null) }
     // 文档标题来自本地静态数据，直接派生即可，不进 rememberSaveable（避免 Map  saver 兼容风险）
     val docTitles = scene.documents.associate { it.id to it.title }
@@ -123,8 +125,10 @@ private fun ChapterList(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .heightIn(min = 48.dp)
                     .clickable { onSelect(ch) }
                     .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.Center,
             ) {
                 Text(
                     text = ch,
@@ -192,7 +196,7 @@ private fun KnowledgePointCard(
                     modifier = Modifier.weight(1f),
                 )
                 if (point.mastered) {
-                    TagChip("✓ 已掌握", Color(0xFFD7EFD7))
+                    TagChip("✓ 已掌握", MaterialTheme.semanticColors.successContainer)
                 } else {
                     TagChip("学习中", MaterialTheme.colorScheme.tertiaryContainer)
                 }
@@ -239,23 +243,24 @@ private fun KnowledgePointCard(
                     }
                 }
                 if (lowChunks.isEmpty() && chunks.isNotEmpty()) {
-                    TagChip("全部已确认", Color(0xFFD7EFD7))
+                    TagChip("全部已确认", MaterialTheme.semanticColors.successContainer)
                 } else if (lowChunks.isNotEmpty()) {
-                    TagChip("${lowChunks.size} 块待确认", Color(0xFFFFF3CD))
-                    Text(
-                        text = "修正",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.primary,
-                        // A4：点修正打开第一条低置信块详情，真正编辑文本而非只加徽标
-                        modifier = Modifier.clickable { onOpenDetail(lowChunks.first()) },
-                    )
+                    TagChip("${lowChunks.size} 块待确认", MaterialTheme.semanticColors.warningContainer)
+                    // A4：点修正打开第一条低置信块详情，真正编辑文本而非只加徽标。
+                    TextButton(
+                        onClick = { onOpenDetail(lowChunks.first()) },
+                        modifier = Modifier.heightIn(min = 48.dp),
+                        contentPadding = PaddingValues(horizontal = 4.dp),
+                    ) {
+                        Text("修正", style = MaterialTheme.typography.labelSmall)
+                    }
                 }
             }
             if (point.relatedCourses.isNotBlank()) {
                 Spacer(Modifier.height(6.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     point.relatedCourses.split(",").filter { it.isNotBlank() }.forEach { course ->
-                        TagChip("关联课程 $course", Color(0xFFE3E0F5))
+                        TagChip("关联课程 $course", MaterialTheme.semanticColors.infoContainer)
                     }
                 }
             }

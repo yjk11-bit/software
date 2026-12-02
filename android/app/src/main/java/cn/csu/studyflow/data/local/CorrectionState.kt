@@ -35,18 +35,18 @@ class CorrectionState internal constructor(
     /** 提交一次文本修正；记录修正前原文以便撤销 */
     fun correct(id: String, original: String, newText: String) {
         if (newText != original) edits[id] = newText
-        corrected.add(id)
+        if (id !in corrected) corrected.add(id)
     }
 
     /** 只确认（不改文本）：低置信块人工确认无误 */
     fun acknowledge(id: String) {
-        corrected.add(id)
+        if (id !in corrected) corrected.add(id)
     }
 
     /** 撤销：删掉编辑（恢复 chunk.text 原文），并去掉修正标记 */
     fun undo(id: String) {
         edits.remove(id)
-        corrected.remove(id)
+        corrected.removeAll { it == id }
     }
 
     companion object {

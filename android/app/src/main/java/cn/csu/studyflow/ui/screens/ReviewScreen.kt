@@ -19,7 +19,7 @@ import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
@@ -27,23 +27,30 @@ import androidx.compose.ui.unit.dp
 import cn.csu.studyflow.data.model.Scene
 import cn.csu.studyflow.ui.components.TagChip
 
-/** ④ 复习入口 + 学习计划（同页双 Tab，对应 6 入口中的「复习入口」「学习计划」） */
+/** 复习队列与学习计划的兼容承载；新结构分别由首页「待复习」和学习「计划」进入。 */
 @Composable
-fun ReviewScreen(scene: Scene, sub: String, onSubChange: (String) -> Unit) {
+fun ReviewScreen(
+    scene: Scene,
+    sub: String,
+    onSubChange: (String) -> Unit,
+    showTabs: Boolean = true,
+) {
     val tabs = listOf("review" to "复习入口", "plan" to "学习计划")
     val selectedIndex = tabs.indexOfFirst { it.first == sub }.coerceAtLeast(0)
 
     Column {
-        TabRow(selectedTabIndex = selectedIndex) {
-            tabs.forEachIndexed { i, (key, label) ->
-                Tab(
-                    selected = i == selectedIndex,
-                    onClick = { onSubChange(key) },
-                    text = { Text(label) },
-                )
+        if (showTabs) {
+            TabRow(selectedTabIndex = selectedIndex) {
+                tabs.forEachIndexed { i, (key, label) ->
+                    Tab(
+                        selected = i == selectedIndex,
+                        onClick = { onSubChange(key) },
+                        text = { Text(label) },
+                    )
+                }
             }
         }
-        if (sub == "plan") {
+        if (sub == "plan" && showTabs) {
             PlanList(scene)
         } else {
             ReviewQueue(scene)
@@ -56,7 +63,8 @@ fun ReviewScreen(scene: Scene, sub: String, onSubChange: (String) -> Unit) {
 private fun ReviewQueue(scene: Scene) {
     val queue = scene.mistakes.filter { it.score < 0.7f }
         .sortedBy { it.score }
-    val started = remember { mutableStateOf(setOf<String>()) }
+    // List 可由 rememberSaveable 直接保存；切 Tab/旋转后仍保留复习中的标记。
+    val started = rememberSaveable(scene.id) { mutableStateOf(listOf<String>()) }
     val pointNames = scene.points.associate { it.id to it.name }
 
     LazyColumn(
@@ -80,7 +88,7 @@ private fun ReviewQueue(scene: Scene) {
                 }
             }
         }
-        items(queue, key = { it.id }) { e ->
+        items(queue, key = { "${scene.id}:review:${it.id}" }) { e ->
             Card(Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(12.dp)) {
                     Text(
@@ -169,7 +177,11 @@ private fun PlanList(scene: Scene) {
                 fontWeight = FontWeight.Bold,
             )
         }
-        items(scene.plan, key = { it.title }) { item ->
+        items(
+            count = scene.plan.size,
+            key = { index -> "${scene.id}:plan:$index:${scene.plan[index].title}" },
+        ) { index ->
+            val item = scene.plan[index]
             Card(Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(12.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {

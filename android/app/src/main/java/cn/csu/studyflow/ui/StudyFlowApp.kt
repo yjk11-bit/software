@@ -5,11 +5,11 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Build
-import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Create
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.List
+import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.Star
 import androidx.compose.material3.Icon
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
@@ -32,45 +32,50 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
-import androidx.navigation.navArgument
 import cn.csu.studyflow.data.local.CorrectionState
 import cn.csu.studyflow.data.local.rememberCorrectionState
 import cn.csu.studyflow.data.mock.MockData
+import cn.csu.studyflow.data.model.Scene
 import cn.csu.studyflow.ui.components.StudyFlowTopBar
-import cn.csu.studyflow.ui.screens.ChapterNavScreen
 import cn.csu.studyflow.ui.screens.CourseHomeScreen
 import cn.csu.studyflow.ui.screens.HandwritingTestScreen
 import cn.csu.studyflow.ui.screens.KernelWorkspaceScreen
-import cn.csu.studyflow.ui.screens.LibraryScreen
+import cn.csu.studyflow.ui.screens.LearningScreen
+import cn.csu.studyflow.ui.screens.MaterialsScreen
+import cn.csu.studyflow.ui.screens.ProfileScreen
 import cn.csu.studyflow.ui.screens.ReviewScreen
+import cn.csu.studyflow.ui.screens.SearchScreen
+import cn.csu.studyflow.ui.screens.StatsScreen
+import cn.csu.studyflow.ui.state.PageState
+import cn.csu.studyflow.ui.state.PageStateContent
+import cn.csu.studyflow.ui.state.rememberTaskCompletionState
+import cn.csu.studyflow.ui.theme.ThemeMode
 
-/**
- * W2 4.2 · 应用根：4 页骨架承载课程模块 6 入口
- *
- * 4 页：① 课程首页 ② 章节/知识点导航 ③ 资料库+错题本 ④ 复习入口+学习计划
- * 6 入口：课程首页 / 章节导航 / 资料库 / 错题本 / 复习入口 / 学习计划
- * 跨设备：手机单栏（底部 Tabbar）↔ 平板双栏（侧边 Rail），WindowSizeClass 断点。
- * 移动端壳：界面代码只依赖 data/model 契约与 bridge 边界，不退化为 PC 网页 LMS。
- */
-private data class TopDest(val label: String, val icon: ImageVector, val route: String)
+/** 一级导航只承载学习主路径；章节、复习和实验能力均降为二级内容。 */
+internal data class TopDest(val label: String, val icon: ImageVector, val route: String)
 
-private val topDests = listOf(
-    TopDest("课程首页", Icons.Filled.Home, "home"),
-    TopDest("章节导航", Icons.Filled.List, "chapters"),
-    TopDest("资料库+错题本", Icons.Filled.Create, "library"),
-    TopDest("复习+计划", Icons.Filled.CheckCircle, "review"),
-    // A5：五项内核能力全部在移动端壳内可达（采集/结构化/知识关联/错题验证/跨设备接续）
-    TopDest("核心能力台", Icons.Filled.Build, "kernel"),
+internal val topDests = listOf(
+    TopDest("首页", Icons.Filled.Home, "home"),
+    TopDest("学习", Icons.Filled.List, "learning"),
+    TopDest("资料", Icons.Filled.Create, "library"),
+    TopDest("统计", Icons.Filled.Star, "stats"),
+    TopDest("我的", Icons.Filled.Person, "profile"),
 )
 
 @Composable
-fun StudyFlowApp(windowSizeClass: WindowSizeClass, startRoute: String = "home") {
+fun StudyFlowApp(
+    windowSizeClass: WindowSizeClass,
+    startRoute: String = "home",
+    themeMode: ThemeMode = ThemeMode.SYSTEM,
+    onThemeModeChange: (ThemeMode) -> Unit = {},
+    reduceMotion: Boolean = false,
+    onReduceMotionChange: (Boolean) -> Unit = {},
+) {
     val navController = rememberNavController()
-    // A3/A4/A14：块级修正状态提到应用层，4 页与溯源详情共享同一份本地修改。
+    // 修正和任务状态位于 NavHost 之上，一级 Tab 切换不会重建或丢失。
     val corrections: CorrectionState = rememberCorrectionState()
+    val completionState = rememberTaskCompletionState()
     var sceneId by rememberSaveable { mutableStateOf(MockData.scenes.first().id) }
-    // A1：savedState 里可能残留已删除/改名的 scene id，first{} 会抛异常导致切场景闪退。
-    // 回退到首个场景并同步修正 state，保证后续顶栏高亮与内容一致。
     val resolvedScene = MockData.scenes.firstOrNull { it.id == sceneId }
         ?: MockData.scenes.first().also { sceneId = it.id }
     val scene = resolvedScene
@@ -78,22 +83,25 @@ fun StudyFlowApp(windowSizeClass: WindowSizeClass, startRoute: String = "home") 
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = backStackEntry?.destination?.route
     val wide = windowSizeClass.widthSizeClass == WindowWidthSizeClass.Expanded
+    val selectedTopRoute = currentRoute.selectedTopRoute()
 
     Scaffold(
         topBar = {
-            StudyFlowTopBar(
-                scenes = MockData.scenes,
-                currentScene = scene,
-                onSceneSelect = { sceneId = it },
-                onHandwritingTest = { navController.navigateSmart("handwriting") },
-            )
+            if (currentRoute.showsCourseContext()) {
+                StudyFlowTopBar(
+                    scenes = MockData.scenes,
+                    currentScene = scene,
+                    onSceneSelect = { sceneId = it },
+                    onHandwritingTest = { navController.navigateSmart("handwriting") },
+                )
+            }
         },
         bottomBar = {
             if (!wide) {
                 NavigationBar {
                     topDests.forEach { dest ->
                         NavigationBarItem(
-                            selected = currentRoute.isOn(dest.route),
+                            selected = selectedTopRoute == dest.route,
                             onClick = { navController.navigateSmart(dest.route) },
                             icon = { Icon(dest.icon, contentDescription = dest.label) },
                             label = { Text(dest.label) },
@@ -104,15 +112,11 @@ fun StudyFlowApp(windowSizeClass: WindowSizeClass, startRoute: String = "home") 
         },
     ) { inner ->
         if (wide) {
-            Row(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(inner),
-            ) {
+            Row(Modifier.fillMaxSize().padding(inner)) {
                 NavigationRail(Modifier.fillMaxHeight()) {
                     topDests.forEach { dest ->
                         NavigationRailItem(
-                            selected = currentRoute.isOn(dest.route),
+                            selected = selectedTopRoute == dest.route,
                             onClick = { navController.navigateSmart(dest.route) },
                             icon = { Icon(dest.icon, contentDescription = dest.label) },
                             label = { Text(dest.label) },
@@ -120,10 +124,34 @@ fun StudyFlowApp(windowSizeClass: WindowSizeClass, startRoute: String = "home") 
                     }
                 }
                 VerticalDivider()
-                StudyFlowNavHost(navController, scene, corrections, wide = true, startRoute = startRoute, Modifier.weight(1f))
+                StudyFlowNavHost(
+                    navController = navController,
+                    scene = scene,
+                    corrections = corrections,
+                    completionState = completionState,
+                    wide = true,
+                    startRoute = startRoute,
+                    themeMode = themeMode,
+                    onThemeModeChange = onThemeModeChange,
+                    reduceMotion = reduceMotion,
+                    onReduceMotionChange = onReduceMotionChange,
+                    modifier = Modifier.weight(1f),
+                )
             }
         } else {
-            StudyFlowNavHost(navController, scene, corrections, wide = false, startRoute = startRoute, Modifier.padding(inner))
+            StudyFlowNavHost(
+                navController = navController,
+                scene = scene,
+                corrections = corrections,
+                completionState = completionState,
+                wide = false,
+                startRoute = startRoute,
+                themeMode = themeMode,
+                onThemeModeChange = onThemeModeChange,
+                reduceMotion = reduceMotion,
+                onReduceMotionChange = onReduceMotionChange,
+                modifier = Modifier.padding(inner),
+            )
         }
     }
 }
@@ -131,42 +159,122 @@ fun StudyFlowApp(windowSizeClass: WindowSizeClass, startRoute: String = "home") 
 @Composable
 private fun StudyFlowNavHost(
     navController: NavHostController,
-    scene: cn.csu.studyflow.data.model.Scene,
+    scene: Scene,
     corrections: CorrectionState,
+    completionState: cn.csu.studyflow.ui.state.TaskCompletionState,
     wide: Boolean,
-    startRoute: String = "home",
+    startRoute: String,
+    themeMode: ThemeMode,
+    onThemeModeChange: (ThemeMode) -> Unit,
+    reduceMotion: Boolean,
+    onReduceMotionChange: (Boolean) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     NavHost(navController = navController, startDestination = startRoute, modifier = modifier) {
         composable("home") {
-            CourseHomeScreen(scene = scene, onOpen = { navController.navigateSmart(it) })
+            LocalSceneContent(scene, onOpenMaterials = { navController.navigateSmart("library/materials") }) {
+                CourseHomeScreen(
+                    scene = it,
+                    completionState = completionState,
+                    onContinue = { navController.navigateSmart("learning/chapters") },
+                    onOpenReview = { navController.navigateSmart("home/review") },
+                    onOpenSearch = { navController.navigateSmart("search") },
+                    onOpenMaterials = { navController.navigateSmart("library/materials") },
+                    onOpenMistakes = { navController.navigateSmart("library/mistakes") },
+                )
+            }
         }
+        // 每个二级 Tab 使用独立 destination，避免共用保存槽导致滚动位置互相覆盖。
+        listOf("courses", "plan").forEach { sub ->
+            composable("learning/$sub") {
+                LocalSceneContent(scene, onOpenMaterials = { navController.navigateSmart("library/materials") }) {
+                    LearningScreen(
+                        scene = it,
+                        sub = sub,
+                        wide = wide,
+                        corrections = corrections,
+                        onSubChange = { next -> navController.navigateSmart("learning/$next") },
+                        onOpenSearch = { navController.navigateSmart("search") },
+                    )
+                }
+            }
+        }
+        // 旧章节深链保留，但视觉与选中态归入“学习”的课程详情。
         composable("chapters") {
-            ChapterNavScreen(scene = scene, wide = wide, corrections = corrections)
+            LocalSceneContent(scene, onOpenMaterials = { navController.navigateSmart("library/materials") }) {
+                LearningScreen(
+                    scene = it,
+                    sub = "chapters",
+                    wide = wide,
+                    corrections = corrections,
+                    onSubChange = { sub -> navController.navigateSmart("learning/$sub") },
+                    onOpenSearch = { navController.navigateSmart("search") },
+                )
+            }
         }
-        composable(
-            route = "library/{sub}",
-            arguments = listOf(navArgument("sub") { defaultValue = "materials" }),
-        ) { entry ->
-            LibraryScreen(
-                scene = scene,
-                sub = entry.arguments?.getString("sub") ?: "materials",
-                corrections = corrections,
-                onSubChange = { navController.navigateSmart("library/$it") },
+        listOf("materials", "mistakes").forEach { sub ->
+            composable("library/$sub") {
+                LocalSceneContent(scene, onOpenMaterials = { navController.navigateSmart("search") }) {
+                    MaterialsScreen(
+                        scene = it,
+                        sub = sub,
+                        corrections = corrections,
+                        onSubChange = { next -> navController.navigateSmart("library/$next") },
+                    )
+                }
+            }
+        }
+        composable("search") {
+            LocalSceneContent(scene, onOpenMaterials = { navController.navigateSmart("library/materials") }) {
+                SearchScreen(scene = it, corrections = corrections)
+            }
+        }
+        composable("stats") {
+            val state = if (scene.points.isEmpty() && scene.mistakes.isEmpty() && scene.plan.isEmpty()) {
+                PageState.Empty("还没有统计数据", "完成一次学习或复习后再来看看", "去学习")
+            } else {
+                PageState.Content(scene)
+            }
+            PageStateContent(
+                state = state,
+                onRetry = {},
+                onEmptyAction = { navController.navigateSmart("learning") },
+            ) {
+                StatsScreen(scene = it, onOpenLearning = { navController.navigateSmart("learning") })
+            }
+        }
+        composable("profile") {
+            ProfileScreen(
+                themeMode = themeMode,
+                onThemeModeChange = onThemeModeChange,
+                reduceMotion = reduceMotion,
+                onReduceMotionChange = onReduceMotionChange,
+                onOpenLab = { navController.navigateSmart("profile/lab") },
             )
         }
-        composable(
-            route = "review/{sub}",
-            arguments = listOf(navArgument("sub") { defaultValue = "review" }),
-        ) { entry ->
-            ReviewScreen(
+        composable("profile/lab") {
+            KernelWorkspaceScreen(
                 scene = scene,
-                sub = entry.arguments?.getString("sub") ?: "review",
-                onSubChange = { navController.navigateSmart("review/$it") },
+                onOpenHandwriting = { navController.navigateSmart("handwriting") },
             )
+        }
+        composable("home/review") {
+            LocalSceneContent(scene, onOpenMaterials = { navController.navigateSmart("library/materials") }) {
+                ReviewScreen(scene = it, sub = "review", onSubChange = {}, showTabs = false)
+            }
+        }
+        // 旧复习/计划深链继续可用；新主导航分别落在首页待办和学习计划。
+        listOf("review", "plan").forEach { sub ->
+            composable("review/$sub") {
+                ReviewScreen(
+                    scene = scene,
+                    sub = sub,
+                    onSubChange = { navController.navigateSmart("review/$it") },
+                )
+            }
         }
         composable("handwriting") {
-            HandwritingTestScreen(onOpenKernel = { navController.navigateSmart("kernel") })
+            HandwritingTestScreen(onOpenKernel = { navController.navigateSmart("profile/lab") })
         }
         composable("kernel") {
             KernelWorkspaceScreen(
@@ -177,26 +285,58 @@ private fun StudyFlowNavHost(
     }
 }
 
+@Composable
+private fun LocalSceneContent(
+    scene: Scene,
+    onOpenMaterials: () -> Unit,
+    content: @Composable (Scene) -> Unit,
+) {
+    val state = if (scene.courseName.isBlank()) {
+        PageState.Empty("还没有课程", "先选择课程或浏览已有资料", "浏览资料")
+    } else {
+        PageState.Content(scene)
+    }
+    PageStateContent(state = state, onRetry = {}, onEmptyAction = onOpenMaterials, content = content)
+}
+
 private fun String?.isOn(base: String): Boolean =
     this != null && (this == base || this.startsWith("$base/"))
 
+internal fun String?.selectedTopRoute(): String? = when {
+    this.isOn("home") || this == "search" ||
+        (this.isOn("review") && this?.endsWith("/review") == true) -> "home"
+    this.isOn("learning") || this == "chapters" || this.isOn("review") -> "learning"
+    this.isOn("library") -> "library"
+    this == "stats" -> "stats"
+    this.isOn("profile") || this == "kernel" || this == "handwriting" -> "profile"
+    else -> null
+}
+
+private fun String?.showsCourseContext(): Boolean =
+    this == null || this.isOn("home") || this.isOn("learning") || this == "chapters" ||
+        this.isOn("library") || this == "search" || this.isOn("review")
+
+internal fun resolveRoute(route: String): String = when (route) {
+    "library" -> "library/materials"
+    "learning" -> "learning/courses"
+    "review" -> "review/review"
+    else -> route
+}
+
 private fun NavHostController.navigateSmart(route: String) {
-    // 底部导航传的是基路由，映射到带默认子 Tab 的真实路由
-    val resolved = when (route) {
-        "library" -> "library/materials"
-        "review" -> "review/review"
-        else -> route
-    }
+    val resolved = resolveRoute(route)
     val base = resolved.substringBefore("/")
+    val topLevelRoute = route in topDests.map { it.route }
+    val currentRoute = currentDestination?.route
     navigate(resolved) {
         launchSingleTop = true
-        if (route == base) {
-            // A2：顶层 Tab（或手写入口）传的是裸基路由，清到起点，返回键不再在 5 个 Tab 间循环回退。
+        restoreState = true
+        if (topLevelRoute) {
+            // 五个一级 Tab 各自保存/恢复 back stack、rememberSaveable 与 LazyListState。
             popUpTo("home") { inclusive = false; saveState = true }
-            restoreState = true
-        } else {
-            // library/review 子 Tab（如 library/mistakes）：先 pop 到自身基路由，返回一次即离开该 Tab。
-            popUpTo(base) { inclusive = false }
+        } else if (route != base && currentRoute?.startsWith("$base/") == true) {
+            // 具体的二级 destination 各自保存，切换子 Tab 不叠加返回栈。
+            popUpTo(currentRoute.orEmpty()) { inclusive = true; saveState = true }
         }
     }
 }

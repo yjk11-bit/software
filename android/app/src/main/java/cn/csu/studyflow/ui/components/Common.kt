@@ -2,15 +2,20 @@ package cn.csu.studyflow.ui.components
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.LinearProgressIndicator
@@ -25,10 +30,23 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import cn.csu.studyflow.data.model.ProgressCard
 import cn.csu.studyflow.data.model.Scene
+import cn.csu.studyflow.ui.theme.motion
+import cn.csu.studyflow.ui.theme.semanticColors
 
-/** 「可检查可修正」范式：低置信标黄 */
-val LowConfidenceBg = Color(0xFFFFF3CD)
-val LowConfidenceBorder = Color(0xFFE0B84C)
+/** 减少动画开启时以静态文字代替循环进度指示器。 */
+@Composable
+fun StudyFlowProgressIndicator(modifier: Modifier = Modifier) {
+    if (MaterialTheme.motion.reduceMotion) {
+        Text(
+            text = "处理中…",
+            modifier = modifier,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    } else {
+        CircularProgressIndicator(modifier = modifier)
+    }
+}
 
 /** 每页顶栏：场景切换 + 进度卡片（执行手册 4.2②：每页顶栏保留场景切换与进度卡片） */
 @Composable
@@ -60,19 +78,23 @@ fun StudyFlowTopBar(
             Spacer(Modifier.width(10.dp))
             Surface(
                 onClick = onHandwritingTest,
+                modifier = Modifier.heightIn(min = 48.dp),
                 shape = RoundedCornerShape(6.dp),
                 color = MaterialTheme.colorScheme.tertiaryContainer,
             ) {
-                Text(
-                    text = "手写验证",
-                    style = MaterialTheme.typography.labelSmall,
-                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                )
+                Box(contentAlignment = Alignment.Center) {
+                    Text(
+                        text = "手写验证",
+                        style = MaterialTheme.typography.labelSmall,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 2.dp),
+                    )
+                }
             }
         }
         Row(
             modifier = Modifier
                 .fillMaxWidth()
+                .horizontalScroll(rememberScrollState())
                 .padding(horizontal = 16.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
@@ -81,6 +103,7 @@ fun StudyFlowTopBar(
                     selected = s.id == currentScene.id,
                     onClick = { onSceneSelect(s.id) },
                     label = { Text(s.label) },
+                    modifier = Modifier.heightIn(min = 48.dp),
                 )
             }
         }
@@ -125,38 +148,45 @@ fun TagChip(text: String, color: Color = MaterialTheme.colorScheme.secondaryCont
 /** 低置信度徽标：< 0.8 标黄（可修正），已修正变绿 */
 @Composable
 fun ConfidenceBadge(confidence: Float, corrected: Boolean) {
+    val semanticColors = MaterialTheme.semanticColors
     if (corrected) {
-        TagChip("已人工修正", Color(0xFFD7EFD7))
+        TagChip("已人工修正", semanticColors.successContainer)
     } else if (confidence < 0.8f) {
-        TagChip("置信度 ${"%.2f".format(confidence)} · 待确认", LowConfidenceBg)
+        TagChip("置信度 ${"%.2f".format(confidence)} · 待确认", semanticColors.warningContainer)
     } else {
-        TagChip("置信度 ${"%.2f".format(confidence)}", Color(0xFFE8F0E8))
+        TagChip("置信度 ${"%.2f".format(confidence)}", MaterialTheme.colorScheme.secondaryContainer)
     }
 }
 
 /** 低置信卡片底色（「可检查可修正」：标黄 + 点回溯源） */
-fun lowConfidenceModifier(confidence: Float, corrected: Boolean): Modifier =
-    if (!corrected && confidence < 0.8f) {
+@Composable
+fun lowConfidenceModifier(confidence: Float, corrected: Boolean): Modifier {
+    val semanticColors = MaterialTheme.semanticColors
+    return if (!corrected && confidence < 0.8f) {
         Modifier
-            .background(LowConfidenceBg, RoundedCornerShape(12.dp))
-            .border(1.dp, LowConfidenceBorder, RoundedCornerShape(12.dp))
+            .background(semanticColors.warningContainer, RoundedCornerShape(12.dp))
+            .border(1.dp, semanticColors.warningBorder, RoundedCornerShape(12.dp))
     } else {
         Modifier
     }
+}
 
 /** 溯源入口（可点开原文详情：文档名 + 页码/ord + 原文块） */
 @Composable
 fun SourceRefChip(ref: String, onClick: () -> Unit = {}) {
     Surface(
         onClick = onClick,
+        modifier = Modifier.heightIn(min = 48.dp),
         color = MaterialTheme.colorScheme.primaryContainer,
         shape = RoundedCornerShape(6.dp),
     ) {
-        Text(
-            text = "溯源 ▸ $ref",
-            style = MaterialTheme.typography.labelSmall,
-            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-        )
+        Box(contentAlignment = Alignment.Center) {
+            Text(
+                text = "溯源 ▸ $ref",
+                style = MaterialTheme.typography.labelSmall,
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 2.dp),
+            )
+        }
     }
 }
 

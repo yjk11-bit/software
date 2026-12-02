@@ -11,15 +11,15 @@
 | 工程名 | StudyFlow |
 | 语言 / UI | Kotlin 2.1.20 + Jetpack Compose（Material3） |
 | 构建 | Gradle 8.11.1 + Android Gradle Plugin 8.9.2（版本目录 `gradle/libs.versions.toml`） |
-| JDK | 17（Temurin） |
+| JDK | 17+（本机以 OpenJDK 21.0.8 验证，源码/字节码目标保持项目现有配置） |
 | minSdk / targetSdk / compileSdk | 26（Android 8.0+）/ 35 / 35 |
 | 目录骨架 | `ui/`（页面）· `data/`（模型/mock/本地修正状态）· `bridge/`（五能力桥接，接口对齐 demo 的 adapters.js）· `res/`（资源） |
 
 ## 二、环境版本（本机已验证）
 
-- Windows 11 + Temurin JDK 17（`JAVA_HOME=D:\Scoop\apps\temurin17-jdk\current`）
+- Windows 11 + OpenJDK 21.0.8（`JAVA_HOME=C:\Program Files\Android\openjdk\jdk-21.0.8`）
 - Android Studio（winget 安装）+ SDK 命令行工具（`C:\Android\sdk`，含 platforms;android-35 / build-tools;35.0.0 / platform-tools；放纯英文路径避免 AS 模拟器对中文路径报错）
-- Gradle 发行版走**腾讯镜像**（`gradle/wrapper/gradle-wrapper.properties`），依赖仓库走**阿里云镜像**（`settings.gradle.kts`），国内网络可直接构建
+- Gradle 发行版走**华为云镜像**并固定官方 SHA-256（`gradle/wrapper/gradle-wrapper.properties`；原腾讯镜像会返回反爬脚本而非 ZIP），依赖仓库走**阿里云镜像**（`settings.gradle.kts`）
 
 ## 三、如何构建（一条命令）
 
@@ -28,14 +28,17 @@
 android\build.cmd                # 只构建
 android\build-and-run.cmd        # 构建 + 装进模拟器并启动（需 AVD 已启动）
 
-# 方式二：命令行
+# 方式二：Bash 命令行（路径按本机环境）
 cd android
+export JAVA_HOME='C:/Program Files/Android/openjdk/jdk-21.0.8'
+export ANDROID_HOME='C:/Android/sdk'
+export GRADLE_USER_HOME='C:/Android/.gradle'
 ./gradlew assembleDebug          # 产物见下
 ```
 
 - **产物路径**：Windows 本机 `C:\Android\build\studyflow\app\outputs\apk\debug\app-debug.apk`（构建目录已移出 OneDrive，避免同步锁与中文路径；`build.cmd` / `build-and-run.cmd` 已指向此路径）；CI/其他平台为 `app/build/outputs/apk/debug/app-debug.apk`。
 - 首次构建需下载依赖（几分钟），之后增量秒级。
-- 换机器：`local.properties` 写 `sdk.dir=你的SDK路径`（已 gitignore）；命令行构建需 JDK 17。
+- 换机器：`local.properties` 写 `sdk.dir=你的SDK路径`（已 gitignore），或设置 `ANDROID_HOME`；命令行构建需 JDK 17+，本机验证使用 JDK 21。
 - 模拟器 AVD：本机已设 `ANDROID_AVD_HOME=C:\Android\.android`（Windows 用户名含中文时必需）。
 - **Gradle 用户目录**：本机已设 `GRADLE_USER_HOME=C:\Android\.gradle`（原默认 `C:\Users\凯\.gradle` 含中文，会致测试 Worker 的 @argfile 被 GBK 误读而 ClassNotFound；换机器中文用户名同样必设）。
 
@@ -47,10 +50,19 @@ cd android
 
 1. Android Studio → Device Manager → 建 Pixel 级 AVD（API 35 镜像）
 2. 点 Run，或 `./gradlew installDebug`（AVD 已启动时）
-3. 应看到 5 个底栏入口：课程首页 / 章节导航 / 资料库+错题本 / 复习+计划 / **核心能力台**
-4. 手写验证测试入口：`adb shell am start -n cn.csu.studyflow/.MainActivity --ez handwriting_test true`
+3. 应看到 5 个一级入口：**首页 / 学习 / 资料 / 统计 / 我的**；手机使用 NavigationBar，Expanded 宽屏使用 NavigationRail。
+4. 首页为“继续学习 + 今日任务”，待复习进入首页；计划位于“学习”，资料库/错题本位于“资料”的二级 Tab，核心能力台位于“我的 → 实验功能”。
+5. 手写验证测试入口：`adb shell am start -n cn.csu.studyflow/.MainActivity --ez handwriting_test true`
 
 ## 六、本轮（S4–S5）实现内容
+
+### 第一阶段 UI/UX 结构改造
+
+- 一级导航调整为首页 / 学习 / 资料 / 统计 / 我的，保留旧 `chapters`、`review/{sub}`、`library/{sub}`、`kernel` 等深链兼容；一级 Tab 使用 Navigation Compose 的状态保存/恢复。
+- 首页取消六入口网格，改为继续学习、今日任务、待复习、最多三个快捷操作和弱展示连续天数；完成任务后保留整行并支持 Snackbar 撤销。
+- Theme.kt / Design.kt 集中维护浅深色 Material 3 色彩、语义色、字体、形状、间距与减少动画配置；我的页面可切换跟随系统/浅色/深色。
+- `PageState` 统一 Loading / Content / Empty / Error / Offline 状态壳；有缓存时错误或离线提示与原内容同时保留。当前本地 Mock 页使用 Content/Empty，错误和离线状态壳已具备，但尚未接真实网络状态来源。
+- 搜索只查询当前本地 Scene；统计只从现有 Mock 数据派生，周完成等无来源数据显示“待记录”，不编造学习时长或趋势。
 
 ### 修复与稳定性
 
@@ -96,7 +108,7 @@ cd android
 - **权重公式**：`错题权重×0.4 + 章节重要度×0.2 + 群体匿名难点热度×0.2 + 遗忘曲线×0.15 + 学生自评薄弱×0.05` 是「待商量草案·数值勿改」；本工程不实现权重引擎、不做该公式的 UI。
 - **后置项**：语音/ASR 真实通道、视频、关联课程均不实现（ASR 仅 stub）；课程模块分两步（关联模块第二步仅占位）；知识结构用知识点关联，不建文件夹；内核落在移动端壳内，不退化为 PC 网页 LMS；手写/拍照仅系统相册与画布，不直接申请 CAMERA/RECORD_AUDIO。
 - **数据真实性**：无伪造实测数据；外部公开资料须标「外部公开资料·待核实」。
-- **U1–U3（平板双栏无障碍 / 大字体 / TalkBack 等）**：明确延至 W3，本窗口不实现，仅保留 `WindowSizeClass` 双栏骨架。
+- **无障碍与动效**：第一阶段已提供关键图标 `contentDescription`、主要控件 48dp 触控目标、静态状态骨架和系统减少动画响应；TalkBack 全页面巡检、超大字体与 360×800dp 实机视觉验收仍需在设备上执行。
 
 ## 八、测试
 
@@ -105,7 +117,7 @@ cd android
 ./gradlew testDebugUnitTest    # app/src/test 下的纯 Kotlin 单测（JUnit4）
 ```
 
-单测覆盖：桥接数据形状（置信度归一、低置信阈值、src 保留、检索命中两种字段拼写解析）与 Models 解析（知识点/错题八字段/场景分块）。这些测试是纯 JVM 单测，不依赖 Android 框架类。
+单测覆盖：桥接数据形状与 Models 解析，以及本阶段新增的五项一级导航标签/路由映射、页面状态缓存保留、任务完成撤销与场景隔离、块级修正去重与撤销。这些测试是纯 JVM 单测，不依赖 Android 框架类；Compose 布局与真机交互仍需设备验收。
 
 ## 九、Git
 

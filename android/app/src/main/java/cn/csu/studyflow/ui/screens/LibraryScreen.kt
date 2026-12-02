@@ -1,6 +1,5 @@
 package cn.csu.studyflow.ui.screens
 
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -8,6 +7,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -18,6 +18,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Tab
 import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -25,7 +26,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import cn.csu.studyflow.data.local.CorrectionState
@@ -37,6 +37,7 @@ import cn.csu.studyflow.ui.components.ConfidenceBadge
 import cn.csu.studyflow.ui.components.SourceRefChip
 import cn.csu.studyflow.ui.components.TagChip
 import cn.csu.studyflow.ui.components.lowConfidenceModifier
+import cn.csu.studyflow.ui.theme.semanticColors
 
 /** ③ 资料库 + 错题本（同页双 Tab，对应 6 入口中的「资料库」「错题本」） */
 @Composable
@@ -112,20 +113,22 @@ private fun MaterialList(scene: Scene, corrections: CorrectionState) {
                                 }
                                 ConfidenceBadge(c.confidence, corrected)
                                 if (low) {
-                                    // A4：打开详情后可真正编辑块文本、保存撤销，而非只加 id 徽标
-                                    Text(
-                                        text = "修正",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier.clickable { detail = c },
-                                    )
+                                    // A4：打开详情后可真正编辑块文本、保存撤销，而非只加 id 徽标。
+                                    TextButton(
+                                        onClick = { detail = c },
+                                        modifier = Modifier.heightIn(min = 48.dp),
+                                        contentPadding = PaddingValues(horizontal = 4.dp),
+                                    ) {
+                                        Text("修正", style = MaterialTheme.typography.labelSmall)
+                                    }
                                 } else if (corrected && corrections.hasEdit(c.id)) {
-                                    Text(
-                                        text = "撤销",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier.clickable { corrections.undo(c.id) },
-                                    )
+                                    TextButton(
+                                        onClick = { corrections.undo(c.id) },
+                                        modifier = Modifier.heightIn(min = 48.dp),
+                                        contentPadding = PaddingValues(horizontal = 4.dp),
+                                    ) {
+                                        Text("撤销", style = MaterialTheme.typography.labelSmall)
+                                    }
                                 }
                             }
                         }
@@ -164,7 +167,7 @@ private fun MistakeList(scene: Scene) {
                     Text(
                         text = "错答：${e.wrongAnswer}",
                         style = MaterialTheme.typography.bodySmall,
-                        color = Color(0xFFB3261E),
+                        color = MaterialTheme.colorScheme.error,
                     )
                     Spacer(Modifier.height(6.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -173,9 +176,9 @@ private fun MistakeList(scene: Scene) {
                         TagChip("难度 ${e.difficulty}")
                         TagChip("复习 ${e.reviewCount} 次")
                         when (e.masteryStatus) {
-                            "已掌握" -> TagChip(e.masteryStatus, Color(0xFFD7EFD7))
-                            "模糊" -> TagChip(e.masteryStatus, Color(0xFFFFF3CD))
-                            else -> TagChip(e.masteryStatus, Color(0xFFF7D8D8))
+                            "已掌握" -> TagChip(e.masteryStatus, MaterialTheme.semanticColors.successContainer)
+                            "模糊" -> TagChip(e.masteryStatus, MaterialTheme.semanticColors.warningContainer)
+                            else -> TagChip(e.masteryStatus, MaterialTheme.semanticColors.errorContainer)
                         }
                     }
                     Spacer(Modifier.height(6.dp))
