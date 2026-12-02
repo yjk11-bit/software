@@ -172,14 +172,16 @@ def ingest_document(
 ) -> dict:
     own = conn is None
     conn = conn or _connect()
-    emb = rag.HashingEmbedder()
+    emb = rag.get_embedder()
     with WRITE_LOCK:
         conn.execute("DELETE FROM chunk_vec WHERE chunk_id IN (SELECT id FROM chunk WHERE doc_id=?)", (doc_id,))
         conn.execute("DELETE FROM chunk WHERE doc_id=?", (doc_id,))
 
         pieces = rag.chunk_text(text)
+        texts = [f"{kp_name} {chapter} {p['text']}" for p in pieces]
+        vecs = emb.embed_batch(texts) if hasattr(emb, "embed_batch") else [emb.embed(t) for t in texts]
         n = 0
-        for p in pieces:
+        for p, vec in zip(pieces, vecs):
             cur = conn.execute(
                 """INSERT INTO chunk (doc_id,course,chapter,kp_id,kp_name,difficulty,source,version,page,ord,confidence,text)
                    VALUES (?,?,?,?,?,?,?,?,?,?,?,?)""",
@@ -187,7 +189,6 @@ def ingest_document(
                  p["page"], p["ord"], confidence, p["text"]),
             )
             cid = cur.lastrowid
-            vec = emb.embed(f"{kp_name} {chapter} {p['text']}")
             conn.execute(
                 "INSERT INTO chunk_vec (chunk_id,dim,vec) VALUES (?,?,?)",
                 (cid, len(vec), sqlite3.Binary(_pack_vec(vec))),
@@ -268,7 +269,7 @@ def search(
             conn.close()
         return out
 
-    emb = rag.HashingEmbedder()
+    emb = rag.get_embedder()
     qv = emb.embed(q)
     rows = conn.execute(
         f"SELECT c.*, v.vec AS vec FROM chunk c JOIN chunk_vec v ON v.chunk_id=c.id{where}", params

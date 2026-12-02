@@ -246,7 +246,7 @@ class Handler(BaseHTTPRequestHandler):
         def run() -> None:
             p = u.path.rstrip("/") or "/"
             if p == "/health":
-                self._send(200, {"ok": True, "embedder": rag.HashingEmbedder().name, "stats": store.stats()})
+                self._send(200, {"ok": True, "embedder": rag.get_embedder().name, "stats": store.stats()})
                 return
             if p == "/stats":
                 self._send(200, store.stats())
@@ -441,7 +441,7 @@ def main() -> None:
     print(f"  地址     http://{host}:{port}  (真机把 host 换成局域网 IP)")
     print(f"  数据库   {s['db']}")
     print(f"  资料块   {s['chunks']} 块 / {s['docs']} 份")
-    print(f"  embedder {rag.HashingEmbedder().name}（零依赖）")
+    print(f"  embedder {rag.get_embedder().name}")
     print("  鉴权     未实现（决策项：队长定；本服务不内置任何凭据）")
     if seeded:
         print(f"  本次导入 {seeded}")

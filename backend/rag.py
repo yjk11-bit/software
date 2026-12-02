@@ -1,23 +1,31 @@
 """最小 RAG 内核：分块 + 向量 + 检索。
 
-设计约束（W2 环境真实条件）：
-- **纯标准库**，零第三方依赖（这台机器 pip 连不上 PyPI）。
-- 向量用「字符 n-gram 哈希」而不是神经网络 embedding：
-  中文不需要分词、不需要模型文件、256 维、可复现。
-  它在"术语/人名/公式符号"上的召回足够支撑 W2 的检索验证；
-  W3 换成真 embedding 时，只要实现下面 Embedder 接口即可，存储与检索代码不用改。
-
-替换点只有一处：`HashingEmbedder` → `ApiEmbedder`（调百炼 text-embedding）。
+设计约束（S4–S5 全开发版）：
+- **纯标准库**，零第三方依赖。
+- 默认使用 HashingEmbedder（字符 n-gram 哈希，256 维，零外部依赖）。
+- 设置环境变量 STUDYFLOW_BAILIAN_KEY 后自动切换 BailianEmbedder
+  （阿里云百炼 dashscope text-embedding-v2，1536 维，含网络超时与优雅降级）。
+- 嵌入替换点只有一处：调用 `get_embedder()` 工厂函数即可。
 """
 
 from __future__ import annotations
 
 import hashlib
+import json as _json
 import math
+import os
 import re
 import unicodedata
+import urllib.request
+from typing import Sequence
 
 DIM = 256
+BAILIAN_DIM = 1536
+
+BAILIAN_URL = "https://dashscope.aliyuncs.com/api/v1/services/embeddings/text-embedding/text-embedding"
+BAILIAN_MODEL = "text-embedding-v2"
+BAILIAN_MAX_BATCH = 25
+BAILIAN_TIMEOUT = 15  # seconds
 
 
 def normalize(text: str) -> str:
@@ -55,8 +63,85 @@ class HashingEmbedder:
         return [x / norm for x in vec]
 
 
+class BailianEmbedder:
+    """阿里云百炼 text-embedding API adapter。
+
+    - 读取环境变量 STUDYFLOW_BAILIAN_KEY 作为 API Key。
+    - 每次 API 调用批量发送（最多 25 条），单条通过 embed_batch 走统一路径。
+    - 网络错误或鉴权失败自动降级回 HashingEmbedder，打印告警但不抛死。
+    - 返回 1536 维向量并做 L2 归一化，与 HashingEmbedder 的归一化约定一致。
+    """
+
+    name = "bailian-text-embedding-v2"
+
+    def __init__(self, api_key: str | None = None, timeout: int = BAILIAN_TIMEOUT) -> None:
+        self.api_key = api_key or os.environ.get("STUDYFLOW_BAILIAN_KEY", "")
+        self.timeout = timeout
+        self._fallback: HashingEmbedder | None = None
+
+    @property
+    def ready(self) -> bool:
+        return bool(self.api_key)
+
+    def embed(self, text: str) -> list[float]:
+        results = self.embed_batch([text])
+        return results[0] if results else self._fallback_embed(text)
+
+    def embed_batch(self, texts: Sequence[str]) -> list[list[float]]:
+        """批量获取向量；单条失败回落到 HashingEmbedder。"""
+        if not self.api_key:
+            return [self._fallback_embed(t) for t in texts]
+        results: list[list[float]] = []
+        for i in range(0, len(texts), BAILIAN_MAX_BATCH):
+            batch = list(texts[i : i + BAILIAN_MAX_BATCH])
+            try:
+                body = _json.dumps({"model": BAILIAN_MODEL, "input": {"texts": batch}}).encode("utf-8")
+                req = urllib.request.Request(
+                    BAILIAN_URL,
+                    data=body,
+                    headers={
+                        "Authorization": f"Bearer {self.api_key}",
+                        "Content-Type": "application/json",
+                    },
+                    method="POST",
+                )
+                with urllib.request.urlopen(req, timeout=self.timeout) as resp:
+                    data = _json.loads(resp.read().decode("utf-8"))
+                embeddings = data.get("output", {}).get("embeddings", [])
+                if not embeddings:
+                    raise RuntimeError("empty embeddings in Bailian response")
+                # 对每个向量做 L2 归一化
+                for emb in embeddings:
+                    vec = emb["embedding"]
+                    norm = math.sqrt(sum(x * x for x in vec))
+                    if norm:
+                        vec = [x / norm for x in vec]
+                    results.append(vec)
+            except Exception as exc:
+                print(f"[BailianEmbedder] API 调用失败：{exc}；batch {len(batch)} 条退回哈希。")
+                results.extend(self._fallback_embed(t) for t in batch)
+        return results
+
+    def _fallback_embed(self, text: str) -> list[float]:
+        if self._fallback is None:
+            self._fallback = HashingEmbedder(dim=DIM)
+        return self._fallback.embed(text)
+
+
+def get_embedder() -> HashingEmbedder | BailianEmbedder:
+    """工厂：根据环境变量选择嵌入器。
+
+    - STUDYFLOW_BAILIAN_KEY 非空 → BailianEmbedder（1536 维，调百炼 API）
+    - 否则 → HashingEmbedder（256 维，n-gram 哈希）
+    """
+    key = os.environ.get("STUDYFLOW_BAILIAN_KEY", "")
+    if key:
+        return BailianEmbedder(api_key=key)
+    return HashingEmbedder(dim=DIM)
+
+
 def cosine(a: list[float], b: list[float]) -> float:
-    """两个已归一化向量的余弦相似度 = 点积。"""
+    """两个已归一化向量的余弦相似度 = 点积（零除安全）。"""
     return sum(x * y for x, y in zip(a, b))
 
 
