@@ -3,20 +3,21 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>StudyFlow 智学伴侣 · S4–S5 合规原型</title>
+<title>StudyFlow 智学伴侣 · S4–S5 合规原型（第一阶段结构）</title>
 <link rel="stylesheet" href="css/app.css">
 </head>
 <body>
 <div class="stage">
 
   <div class="degrade-banner" id="degradeBanner" hidden></div>
+  <div class="offline-banner" id="offlineBanner" hidden></div>
 
   <header class="stage-head">
     <div class="brand">
       <div class="brand-mark">SF</div>
       <div class="brand-txt">
-        <h1>StudyFlow 智学伴侣 <em>v0.7</em></h1>
-        <p>第二十届全国大学生软件创新大赛 · 赛题1「AI 赋能学习生产力」 · S4–S5 合规原型（H5 为原型，内核运行于移动端外壳）</p>
+        <h1>StudyFlow 智学伴侣 <em>v0.8</em></h1>
+        <p>第二十届全国大学生软件创新大赛 · 赛题1「AI 赋能学习生产力」 · S4–S5 合规原型 · 第一阶段结构与 Android 对齐（H5 为原型，内核运行于移动端外壳）</p>
       </div>
     </div>
     <div class="stage-tools">
@@ -52,9 +53,32 @@
     <div class="phone-area">
       <div class="phone">
         <div class="phone-top"><span>9:41</span><span class="phone-brand">StudyFlow</span><span>5G · 86%</span></div>
+        <nav class="subbar" id="subbar" hidden aria-label="二级导航"></nav>
         <div class="phone-screen">
 
-          <section class="screen on" id="s-capture">
+          <section class="screen on" id="s-home">
+            <div class="s-head"><h2>首页</h2><span class="chip" id="homeCourseChip">数据结构 · 第3讲</span></div>
+            <div class="home-continue">
+              <div class="hc-t">继续学习</div>
+              <div class="hc-course" id="hcCourse">数据结构 · 第3讲</div>
+              <div class="hc-sub" id="hcSub">课堂记录 · 红黑树 · 未开始</div>
+              <button class="btn btn-wide hc-btn" id="hcBtn" type="button">继续上次学习</button>
+            </div>
+            <div class="s-sub">今日任务 <small id="homeTaskCount">0 项</small></div>
+            <div class="home-tasks" id="homeTasks"><div class="empty">加载中…</div></div>
+            <button class="home-review" id="homeReviewBtn" type="button">
+              <span>▤ 待复习</span><b id="homeReviewCount">0 条错题</b><i>›</i>
+            </button>
+            <div class="s-sub">快捷操作</div>
+            <div class="home-quick">
+              <button class="hq" data-go="capture" type="button"><i>MIC</i>采集</button>
+              <button class="hq" data-go="photo" type="button"><i>IMG</i>拍照</button>
+              <button class="hq" data-go="knowledge" type="button"><i>▤</i>检索</button>
+            </div>
+            <div class="home-week" id="homeWeek">本周完成 0 / 0 · 连续天数待记录</div>
+          </section>
+
+          <section class="screen" id="s-capture">
             <div class="s-head"><h2>采集</h2><span class="chip" id="courseChip">数据结构 · 第3讲</span></div>
             <div class="rec-card">
               <div class="rec-row"><b id="sessionTitle">课堂记录 · 未开始</b><span id="sessionClock">00:00</span></div>
@@ -133,15 +157,54 @@
             <div class="plan-weeks" id="planWeeks"></div>
           </section>
 
+          <section class="screen" id="s-stats">
+            <div class="s-head"><h2>统计</h2><span class="chip">真实派生 · 不编造</span></div>
+            <p class="s-note">以下指标全部由当前场景的采集 / 笔记 / 检索 / 错题 / 接力状态实时派生；周完成趋势与连续天数暂无数据来源，显示「待记录」。</p>
+            <div class="stat-grid" id="statGrid"></div>
+            <div class="stat-note" id="statNote"></div>
+          </section>
+
+          <section class="screen" id="s-settings">
+            <div class="s-head"><h2>设置</h2><span class="chip">偏好本地保存</span></div>
+            <div class="set-group">
+              <div class="set-t">外观</div>
+              <div class="set-row">
+                <span>主题模式<small>浅色 / 深色 / 跟随系统</small></span>
+                <div class="theme-opts" id="themeOpts" role="group" aria-label="主题模式">
+                  <button class="theme-opt" data-theme="system" type="button">跟随系统</button>
+                  <button class="theme-opt" data-theme="light" type="button">浅色</button>
+                  <button class="theme-opt" data-theme="dark" type="button">深色</button>
+                </div>
+              </div>
+              <div class="set-row">
+                <span>减少动画<small>关闭波形 / 过渡 / 加载动画</small></span>
+                <button class="switch" id="motionSwitch" type="button" role="switch" aria-checked="false" aria-label="减少动画"><i></i></button>
+              </div>
+            </div>
+            <div class="set-group">
+              <div class="set-t">实验功能</div>
+              <div class="set-row set-static">
+                <span>核心能力台<small>ASR / OCR / LLM / RAG / 跨设备五能力桥接，运行于 Android 外壳（见 android/ 工程），H5 仅展示合规原型</small></span>
+              </div>
+              <div class="set-row set-static">
+                <span>运行模式<small id="modeInfo">加载中…</small></span>
+              </div>
+            </div>
+            <div class="set-group">
+              <div class="set-t">关于</div>
+              <div class="set-row set-static">
+                <span>S4–S5 合规原型 · 不是成品<small>状态只存在内存里，刷新即重置（主题 / 减少动画偏好除外，存 localStorage）；控制权留给人，关键操作可撤销。</small></span>
+              </div>
+            </div>
+          </section>
+
         </div>
-        <nav class="tabbar">
-          <button class="tab on" data-tab="capture" type="button"><i>◎</i>采集</button>
-          <button class="tab" data-tab="note" type="button"><i>≡</i>笔记</button>
-          <button class="tab" data-tab="knowledge" type="button"><i>▤</i>知识库</button>
-          <button class="tab" data-tab="handoff" type="button"><i>⇄</i>接续</button>
-          <button class="tab" data-tab="wrongbook" type="button"><i>✎</i>错题本</button>
-          <button class="tab" data-tab="photo" type="button"><i>▣</i>拍照</button>
-          <button class="tab" data-tab="plan" type="button"><i>▦</i>计划</button>
+        <nav class="tabbar" aria-label="一级导航">
+          <button class="tab on" data-tab="home" type="button"><i>⌂</i>首页</button>
+          <button class="tab" data-tab="learn" type="button"><i>✎</i>学习</button>
+          <button class="tab" data-tab="materials" type="button"><i>▤</i>资料</button>
+          <button class="tab" data-tab="stats" type="button"><i>▥</i>统计</button>
+          <button class="tab" data-tab="profile" type="button"><i>☺</i>我的</button>
         </nav>
       </div>
       <div class="phone-cap">移动端优先 · 手机采集 → 平板手写 → PC 创作</div>

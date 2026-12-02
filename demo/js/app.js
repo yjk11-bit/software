@@ -30,7 +30,8 @@ var MODE = window.STUDYFLOW_MODE || (window.ADAPTERS_REAL ? "real" : "mock");
 
 var state = {
   scene: "cs",
-  stage: "capture",
+  stage: "home",
+  topTab: "home",
   recording: false,
   seconds: 0,
   timer: null,
@@ -49,9 +50,27 @@ var state = {
   privateSets: { cs: [], lit: [] },
   autoCaptures: { cs: null, lit: null },
   photoCands: [],
-  plan: null
+  plan: null,
+  /* 第一阶段：首页今日任务完成态（按场景隔离，完成后保留整行，可撤销） */
+  completedTasks: { cs: {}, lit: {} },
+  /* 第一阶段：外观偏好（仅这两项存 localStorage，业务状态仍只在内存） */
+  theme: "system",
+  reduceMotion: false
 };
 var degradations = [];
+
+/* ---------- 第一阶段：一级 / 二级导航映射（与 Android StudyFlowApp 对齐） ----------
+   首页=学习流；学习=采集/笔记/计划；资料=知识库/错题本/拍照；统计=真实派生；我的=接续/设置。
+   旧 stage 名全部保留，一键演示 / 闭环高亮 / 深链调用点不受影响。 */
+var TOP_OF = { home:"home", capture:"learn", note:"learn", plan:"learn",
+  knowledge:"materials", wrongbook:"materials", photo:"materials",
+  stats:"stats", handoff:"profile", settings:"profile" };
+var SUBS = {
+  learn: [["capture","采集"],["note","笔记"],["plan","计划"]],
+  materials: [["knowledge","知识库"],["wrongbook","错题本"],["photo","拍照"]],
+  profile: [["handoff","接续"],["settings","设置"]]
+};
+var scrollMem = {}; /* 每个 stage 的滚动位置，切 Tab 不丢列表状态 */
 
 /* ---------- 工具 ---------- */
 function log(msg){
@@ -61,13 +80,20 @@ function log(msg){
   el.textContent += "\n[" + t + "] " + msg;
   el.scrollTop = el.scrollHeight;
 }
-function toast(msg){
+function toast(msg, actLabel, actFn){
   var old = document.querySelector(".toast");
-  if(old) old.remove();
+  if(old) old.remove(); /* 只保留最新一条：旧 Snackbar 不会撤销新操作 */
   var d = document.createElement("div");
-  d.className = "toast"; d.textContent = msg;
+  d.className = "toast";
+  d.appendChild(document.createTextNode(msg));
+  if(actLabel && typeof actFn === "function"){
+    var b = document.createElement("button");
+    b.className = "toast-act"; b.type = "button"; b.textContent = actLabel;
+    b.addEventListener("click", function(){ actFn(); if(d.parentNode) d.remove(); });
+    d.appendChild(b);
+  }
   document.body.appendChild(d);
-  setTimeout(function(){ if(d.parentNode) d.remove(); }, 2300);
+  setTimeout(function(){ if(d.parentNode) d.remove(); }, actLabel ? 4000 : 2300);
 }
 function scene(){ return SCENES[state.scene]; }
 function sleep(ms){ return new Promise(function(r){ setTimeout(r, ms); }); }
@@ -95,18 +121,182 @@ function renderBanner(){
   if(b) b.addEventListener("click", function(){ degradations = []; renderBanner(); });
 }
 
-/* ---------- 左侧闭环高亮 ---------- */
+/* ---------- 左侧闭环高亮 + 第一阶段导航 ---------- */
 function setStage(stage){
+  var ps = $(".phone-screen");
+  if(ps && state.stage) scrollMem[state.stage] = ps.scrollTop; /* 记住旧页滚动位置 */
   state.stage = stage;
+  var top = TOP_OF[stage] || "home";
+  state.topTab = top;
   var map = { capture:"采集", note:"理解", knowledge:"积累 / 复用", handoff:"反馈 / 接续",
-              wrongbook:"错题本", photo:"拍照联想", plan:"学习计划" };
+              wrongbook:"错题本", photo:"拍照联想", plan:"学习计划",
+              home:"首页", stats:"统计", settings:"设置" };
   var liMap = { capture:"capture", note:"note", knowledge:"knowledge", handoff:"handoff" };
   $$("#loopList li").forEach(function(li){
     li.classList.toggle("on", li.getAttribute("data-step") === liMap[stage] || li.getAttribute("data-step") === stage);
   });
   $("#iStage").textContent = map[stage] || stage;
   $$(".screen").forEach(function(s){ s.classList.toggle("on", s.id === "s-" + stage); });
-  $$(".tab").forEach(function(b){ b.classList.toggle("on", b.getAttribute("data-tab") === stage); });
+  $$(".tabbar .tab").forEach(function(b){ b.classList.toggle("on", b.getAttribute("data-tab") === top); });
+  renderSubbar(top, stage);
+  if(stage === "home") renderHome();
+  if(stage === "stats") renderStats();
+  if(stage === "settings") renderSettings();
+  if(ps) ps.scrollTop = scrollMem[stage] || 0; /* 切回时恢复滚动位置 */
+}
+function renderSubbar(top, stage){
+  var bar = $("#subbar"); if(!bar) return;
+  var subs = SUBS[top];
+  if(!subs){ bar.hidden = true; bar.innerHTML = ""; return; }
+  bar.hidden = false;
+  bar.innerHTML = subs.map(function(s){
+    return '<button class="subtab' + (s[0] === stage ? ' on' : '') + '" data-stage="' + s[0]
+      + '" type="button" aria-current="' + (s[0] === stage ? "page" : "false") + '">' + s[1] + '</button>';
+  }).join("");
+  $$("#subbar .subtab").forEach(function(b){
+    b.addEventListener("click", function(){ setStage(b.getAttribute("data-stage")); });
+  });
+}
+
+/* ---------- 第一阶段：首页学习流（继续学习 + 今日任务 + 待复习 + 快捷操作） ---------- */
+function todayTasks(){
+  var list = [];
+  var p = state.plan || PLAN_TEMPLATE;
+  var d = p && p.weeks && p.weeks[0] && p.weeks[0].days && p.weeks[0].days[0];
+  if(d){
+    (d.dueReview || []).forEach(function(x, i){
+      list.push({ id:"due-" + i, label:"复习 · " + x, src:"计划模板 · 第1天到期复习" });
+    });
+    var ma = d.minAction || {};
+    if(ma.microLesson5) list.push({ id:"micro", label:ma.microLesson5, src:"25 分钟最小动作" });
+    var v3 = (Array.isArray(ma.verify3) ? ma.verify3 : [ma.verify3]).filter(Boolean);
+    if(v3.length) list.push({ id:"verify", label:"验证题 · " + v3.length + " 道", src:"微讲解后验证" });
+  }
+  wb().forEach(function(it){
+    if(normConf(it.conf) < CONF.threshold){
+      list.push({ id:"wb-" + it.id, label:"错题回顾 · " + it.kp,
+                  src:"错题本 · 置信度 " + normConf(it.conf).toFixed(2) });
+    }
+  });
+  return list;
+}
+function toggleTask(id){
+  var done = state.completedTasks[state.scene];
+  if(done[id]){
+    delete done[id];
+    log("撤销任务完成：" + id);
+    renderHome();
+    return;
+  }
+  done[id] = true;
+  log("任务完成（保留整行，可撤销）：" + id);
+  renderHome();
+  toast("已标记完成，行已保留", "撤销", function(){
+    delete done[id];
+    renderHome();
+    log("Snackbar 撤销任务完成：" + id);
+  });
+}
+function renderHome(){
+  var el = $("#homeTasks"); if(!el) return;
+  var s = scene();
+  $("#homeCourseChip").textContent = s.course;
+  $("#hcCourse").textContent = s.course;
+  $("#hcSub").textContent = state.note ? "已生成结构化笔记 · 继续整理与核对" : s.session + " · 未开始";
+  $("#hcBtn").textContent = state.note ? "继续整理笔记" : "继续上次学习";
+  var tasks = todayTasks();
+  var done = state.completedTasks[state.scene];
+  $("#homeTaskCount").textContent = tasks.length + " 项";
+  if(!tasks.length){
+    el.innerHTML = '<div class="empty">今天暂无任务<div style="margin-top:8px">'
+      + '<button class="mini tap44" data-go="plan" type="button">去制定计划</button></div></div>';
+  }else{
+    el.innerHTML = tasks.map(function(t){
+      var ck = !!done[t.id];
+      return '<div class="task-row' + (ck ? ' done' : '') + '">'
+        + '<button class="task-check" data-check="' + esc(t.id) + '" type="button" aria-label="'
+        + (ck ? "撤销完成" : "标记完成") + '：' + esc(t.label) + '">' + (ck ? "✓" : "○") + '</button>'
+        + '<div class="task-txt"><b>' + esc(t.label) + '</b><small>' + esc(t.src) + '</small></div>'
+        + (ck ? '<span class="task-badge">已完成</span>' : '')
+        + '</div>';
+    }).join("");
+  }
+  el.querySelectorAll("[data-check]").forEach(function(b){
+    b.addEventListener("click", function(){ toggleTask(b.getAttribute("data-check")); });
+  });
+  el.querySelectorAll("[data-go]").forEach(function(b){
+    b.addEventListener("click", function(){ setStage(b.getAttribute("data-go")); });
+  });
+  $("#homeReviewCount").textContent = wb().length + " 条错题";
+  var doneCount = tasks.filter(function(t){ return done[t.id]; }).length;
+  $("#homeWeek").textContent = "本周完成 " + doneCount + " / " + tasks.length + " · 连续天数待记录";
+}
+
+/* ---------- 第一阶段：统计（全部真实派生，不编造数据） ---------- */
+function renderStats(){
+  var el = $("#statGrid"); if(!el) return;
+  var s = scene();
+  var notePoints = state.note ? state.note.sections.reduce(function(a, x){ return a + x.points.length; }, 0) : 0;
+  var checked = Object.keys(state.checked).length;
+  var lows = state.segments.filter(function(x){ return normConf(x.confidence) < CONF.threshold; }).length;
+  var cards = [
+    ["采集片段", state.segments.length, "录音 / 拍照 / 手写"],
+    ["笔记要点", notePoints, state.note ? "已生成" : "未生成"],
+    ["已核对", checked + " / " + notePoints, "用户确认制"],
+    ["低置信片段", lows, "建议人工核对"],
+    ["检索命中", state.kbResults.length, "限定 " + s.courseCode],
+    ["错题本", wb().length, "增 / 改 / 删 / 合并"],
+    ["私有知识点", priv().length, "拍照确认入库"],
+    ["接力进度", state.handoffIndex + " / 3", "用户确认制"]
+  ];
+  el.innerHTML = cards.map(function(c){
+    return '<div class="stat-card"><b>' + esc(String(c[1])) + '</b><span>' + esc(c[0])
+      + '</span><small>' + esc(c[2]) + '</small></div>';
+  }).join("");
+  $("#statNote").textContent = "周完成趋势 / 连续天数：待记录（暂无数据来源，不编造）。当前场景："
+    + s.label + " · doc_id=" + s.docId;
+}
+
+/* ---------- 第一阶段：外观偏好（仅主题 / 减少动画存 localStorage） ---------- */
+var PREF_KEY = "studyflow-demo-prefs";
+function loadPrefs(){
+  try{
+    var p = JSON.parse(localStorage.getItem(PREF_KEY) || "{}");
+    if(p.theme === "light" || p.theme === "dark" || p.theme === "system") state.theme = p.theme;
+    state.reduceMotion = !!p.reduceMotion;
+  }catch(e){ /* 隐私模式等场景下 localStorage 不可用：静默回退默认 */ }
+}
+function savePrefs(){
+  try{ localStorage.setItem(PREF_KEY, JSON.stringify({ theme:state.theme, reduceMotion:state.reduceMotion })); }catch(e){}
+}
+function applyPrefs(){
+  var dark = state.theme === "dark" ||
+    (state.theme === "system" && window.matchMedia && matchMedia("(prefers-color-scheme: dark)").matches);
+  document.documentElement.setAttribute("data-theme", dark ? "dark" : "light");
+  document.documentElement.classList.toggle("reduce-motion", state.reduceMotion);
+  renderSettings();
+}
+function renderSettings(){
+  $$("#themeOpts .theme-opt").forEach(function(b){
+    var on = b.getAttribute("data-theme") === state.theme;
+    b.classList.toggle("on", on);
+    b.setAttribute("aria-pressed", String(on));
+  });
+  var sw = $("#motionSwitch");
+  if(sw){
+    sw.classList.toggle("on", state.reduceMotion);
+    sw.setAttribute("aria-checked", String(state.reduceMotion));
+  }
+  var mi = $("#modeInfo");
+  if(mi) mi.textContent = "当前模式：" + MODE + " · H5 为原型，内核运行于移动端外壳";
+}
+
+/* ---------- 第一阶段：离线提示（保留已缓存内容，不清空） ---------- */
+function renderOffline(){
+  var el = $("#offlineBanner"); if(!el) return;
+  var off = (typeof navigator.onLine === "boolean") && !navigator.onLine;
+  el.hidden = !off;
+  if(off) el.innerHTML = "<b>⚠ 当前离线</b><span>已展示缓存内容；真实模式的请求会失败并可重试，不会清空现有数据。</span>";
 }
 
 /* ---------- 采集页 ---------- */
@@ -193,6 +383,7 @@ function renderNote(){
   if(!state.note){
     el.innerHTML = '<div class="empty">尚未生成笔记，请先在「采集」页生成</div>';
     $("#feedback").textContent = "生成笔记后，这里会给出「疑问整理 / 重点标记」建议。";
+    renderHome();
     return;
   }
   var n = state.note;
@@ -247,6 +438,7 @@ function renderNote(){
     + n.sections.length + "</b> 组要点，已核对 <b>" + checkedCount + "</b> 条。其中 <b>" + lows
     + "</b> 段置信度偏低，已标黄建议人工核对。"
     + "<br>每点可直接修改，可展开「溯源」回到原始录音 / 图像位置。";
+  renderHome();
 }
 /* F2：try/catch/finally 任何异常都复位 busy，不让 UI 卡死。
    C01：真实模式下 MockLLM.structure 已被 adapters.real.js 覆盖为 POST /structure，调用签名不变。 */
@@ -410,6 +602,7 @@ function switchScene(){
   var cr = $("#wbCaptureReason"); if(cr){ cr.hidden = true; cr.innerHTML = ""; }
   renderStream(); renderNote(); renderKB(); renderHandoff();
   renderWrongBook(); renderPrivate();
+  renderHome(); renderStats();
   $("#kbInput").value = ""; $("#kbQuestion").textContent = "";
   log("切换场景 → " + scene().label + "（异质材料样本；doc_id=" + scene().docId
       + "；错题本/私有集按场景隔离，不串料）");
@@ -428,6 +621,8 @@ async function tour(){
     state.task = null; state.handoffIndex = 0; state.checked = {};
     state.capCursor = { audio:0, image:0, hand:0 };
     renderStream(); renderNote(); renderKB(); renderHandoff();
+    setStage("home");
+    await sleep(500);
     setStage("capture");
     startRec();
     for(var i=0;i<scene().capture.length;i++){
@@ -538,6 +733,7 @@ function renderWrongBook(){
   var items = wb();
   if(!items.length){
     el.innerHTML = '<div class="empty">暂无错题，点「自动捕获入本」或「手动新增」</div>';
+    renderHome();
     return;
   }
   el.innerHTML = items.map(function(it,i){
@@ -562,6 +758,7 @@ function renderWrongBook(){
       else if(act === "revoke"){ var it2 = wb()[i]; if(it2) revokeCapture(it2.id); }
     });
   });
+  renderHome();
 }
 
 /* ---------- 合规 UI ②：拍照入库联想（前半段 · 纯本地） ---------- */
@@ -660,16 +857,49 @@ function renderPlan(){
 }
 function initPlan(){
   loadPlan().then(function(p){
-    state.plan = p; renderPlan();
+    state.plan = p; renderPlan(); renderHome();
     if(p && p.degraded) markDegraded("学习计划", p);
   }).catch(function(err){ log("学习计划加载失败：" + (err && err.message ? err.message : "未知错误")); });
 }
 
 /* ---------- 绑定 ---------- */
 function bind(){
-  $$(".tab").forEach(function(b){
-    b.addEventListener("click", function(){ setStage(b.getAttribute("data-tab")); });
+  /* 一级 Tab：切到该 Tab 的第一个二级页（home/stats 无二级） */
+  $$(".tabbar .tab").forEach(function(b){
+    b.addEventListener("click", function(){
+      var top = b.getAttribute("data-tab");
+      var first = SUBS[top] ? SUBS[top][0][0] : top;
+      setStage(first);
+    });
   });
+  /* 首页：继续学习 / 待复习 / 快捷操作 */
+  $("#hcBtn").addEventListener("click", function(){ setStage(state.note ? "note" : "capture"); });
+  $("#homeReviewBtn").addEventListener("click", function(){ setStage("wrongbook"); });
+  $$("#s-home .hq").forEach(function(b){
+    b.addEventListener("click", function(){ setStage(b.getAttribute("data-go")); });
+  });
+  /* 设置：主题 / 减少动画 */
+  $$("#themeOpts .theme-opt").forEach(function(b){
+    b.addEventListener("click", function(){
+      state.theme = b.getAttribute("data-theme");
+      savePrefs(); applyPrefs();
+      log("主题模式 → " + state.theme + "（偏好已本地保存）");
+    });
+  });
+  $("#motionSwitch").addEventListener("click", function(){
+    state.reduceMotion = !state.reduceMotion;
+    savePrefs(); applyPrefs();
+    log("减少动画 → " + (state.reduceMotion ? "开" : "关"));
+  });
+  if(window.matchMedia){
+    var mq = matchMedia("(prefers-color-scheme: dark)");
+    var onSys = function(){ if(state.theme === "system") applyPrefs(); };
+    if(mq.addEventListener) mq.addEventListener("change", onSys);
+    else if(mq.addListener) mq.addListener(onSys);
+  }
+  /* 离线 / 在线：只提示，不清空已有内容 */
+  window.addEventListener("online", function(){ renderOffline(); log("网络已恢复"); });
+  window.addEventListener("offline", function(){ renderOffline(); log("⚠ 当前离线 · 展示缓存内容"); });
   $$(".cap").forEach(function(b){
     b.addEventListener("click", function(){
       if(!state.recording) startRec();
@@ -694,17 +924,20 @@ function bind(){
 
 /* ---------- 启动 ---------- */
 function init(){
+  loadPrefs();
+  applyPrefs();
   initWave();
   bind();
-  setStage("capture");
+  setStage("home");
   $("#majorBtn").textContent = "场景：" + scene().label;
   $("#iMajor").textContent = scene().label;
   $("#courseChip").textContent = scene().course;
   renderStream(); renderNote(); renderKB(); renderHandoff();
   renderWrongBook(); renderPrivate(); renderBanner();
+  renderHome(); renderStats(); renderOffline();
   initPlan();
   if(DEGRADE) log("演示降级开关已启用：?degrade=" + DEGRADE + "（用于展示可见降级创新点）");
-  log("[S4–S5] 原型就绪 · 模式=" + MODE + " · H5 仅原型，内核运行于移动端外壳");
+  log("[S4–S5] 原型就绪 · 模式=" + MODE + " · 第一阶段结构（首页/学习/资料/统计/我的）· H5 仅原型，内核运行于移动端外壳");
 }
 // 启动：app.js 由 index.html 的装载器异步注入，可能晚于 DOMContentLoaded；
 // 若 DOM 已就绪则直接 init，否则等事件（F-boot：修复「点不动」——按钮未绑定的竞态）
