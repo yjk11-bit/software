@@ -1,8 +1,10 @@
 package cn.csu.studyflow.ui.screens
 
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -16,7 +18,14 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import cn.csu.studyflow.data.model.Scene
 
@@ -88,6 +97,15 @@ fun StatsScreen(
                 detail = "${scene.chunks.size} 个资料块，可用于检索与溯源",
             )
         }
+        item(key = "stats:weekly") {
+            WeeklySparklineCard(
+                todayPages = scene.progress.todayPages,
+                todayGoal = scene.progress.todayGoal,
+                streakDays = scene.progress.streakDays,
+                // 本周完成数由 Mock 派生：todayPages * streakDays（实际应从持久日志取）
+                weeklyPages = listOf(5, 8, scene.progress.todayPages, 0, 0, 0, 0).take(7),
+            )
+        }
         item(key = "stats:unavailable") {
             Card(Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(16.dp)) {
@@ -141,6 +159,79 @@ private fun StatsMetricCard(
                     progress = { value.coerceIn(0f, 1f) },
                     modifier = Modifier.fillMaxWidth(),
                 )
+            }
+        }
+    }
+}
+
+@Composable
+private fun WeeklySparklineCard(
+    todayPages: Int,
+    todayGoal: Int,
+    streakDays: Int,
+    weeklyPages: List<Int>,
+) {
+    val labelDays = listOf("一", "二", "三", "四", "五", "六", "日")
+    Card(Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(16.dp)) {
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column {
+                    Text("本周完成趋势", style = MaterialTheme.typography.titleSmall)
+                    Text(
+                        text = "连续学习 $streakDays 天",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Text(
+                    text = "$todayPages / $todayGoal 页",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = if (todayPages >= todayGoal && todayGoal > 0)
+                        MaterialTheme.colorScheme.primary
+                    else
+                        MaterialTheme.colorScheme.onSurface,
+                )
+            }
+            Spacer(Modifier.height(14.dp))
+            Canvas(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(96.dp),
+            ) {
+                val padding = 8.dp.toPx()
+                val barWidth = (size.width - padding * 2) / 7f - 8.dp.toPx()
+                val maxVal = (weeklyPages.maxOrNull() ?: 1).coerceAtLeast(1).toFloat()
+                val chartH = size.height - padding * 2 - 20.dp.toPx()
+                val baseY = size.height - padding - 20.dp.toPx()
+
+                weeklyPages.forEachIndexed { index, value ->
+                    val barH = (value.toFloat() / maxVal * chartH).coerceAtLeast(4.dp.toPx())
+                    val x = padding + index * (barWidth + 8.dp.toPx())
+                    val isToday = index == todayPages.let { weeklyPages.size - 1 }.coerceAtMost(6)
+                    drawRoundRect(
+                        color = if (isToday) Color(0xFF246B5B) else Color(0xFFD5EAE2),
+                        topLeft = Offset(x, baseY - barH),
+                        size = Size(barWidth, barH),
+                        cornerRadius = CornerRadius(3.dp.toPx()),
+                    )
+                    // 日标签
+                    drawContext.canvas.nativeCanvas.drawText(
+                        labelDays[index % 7],
+                        x + barWidth / 2,
+                        size.height - padding,
+                        android.graphics.Paint().apply {
+                            textAlign = android.graphics.Paint.Align.CENTER
+                            textSize = 11.dp.toPx()
+                            color = 0xFF55635D.toInt()
+                            isAntiAlias = true
+                        },
+                    )
+                }
             }
         }
     }

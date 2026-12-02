@@ -1,21 +1,32 @@
 package cn.csu.studyflow.ui
 
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Create
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.List
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.material3.windowsizeclass.WindowSizeClass
@@ -26,7 +37,10 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.platform.LocalContext
 import androidx.navigation.NavHostController
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
@@ -37,11 +51,13 @@ import cn.csu.studyflow.data.local.rememberCorrectionState
 import cn.csu.studyflow.data.mock.MockData
 import cn.csu.studyflow.data.model.Scene
 import cn.csu.studyflow.ui.components.StudyFlowTopBar
+import cn.csu.studyflow.ui.screens.BridgeScreen
 import cn.csu.studyflow.ui.screens.CourseHomeScreen
 import cn.csu.studyflow.ui.screens.HandwritingTestScreen
 import cn.csu.studyflow.ui.screens.KernelWorkspaceScreen
 import cn.csu.studyflow.ui.screens.LearningScreen
 import cn.csu.studyflow.ui.screens.MaterialsScreen
+import cn.csu.studyflow.ui.screens.OnboardingScreen
 import cn.csu.studyflow.ui.screens.ProfileScreen
 import cn.csu.studyflow.ui.screens.ReviewScreen
 import cn.csu.studyflow.ui.screens.SearchScreen
@@ -76,6 +92,25 @@ fun StudyFlowApp(
     val corrections: CorrectionState = rememberCorrectionState()
     val completionState = rememberTaskCompletionState()
     var sceneId by rememberSaveable { mutableStateOf(MockData.scenes.first().id) }
+
+    // 冷启动向导
+    val context = LocalContext.current
+    val prefs = context.getSharedPreferences("studyflow-prefs", android.content.Context.MODE_PRIVATE)
+    var showOnboarding by rememberSaveable {
+        mutableStateOf(!prefs.getBoolean("onboarding_done", false))
+    }
+    if (showOnboarding) {
+        OnboardingScreen { scene, goal, slot ->
+            prefs.edit()
+                .putBoolean("onboarding_done", true)
+                .putString("onboarding_scene", scene)
+                .putString("onboarding_goal", goal)
+                .putString("onboarding_slot", slot)
+                .apply()
+            sceneId = scene
+            showOnboarding = false
+        }
+    }
     val resolvedScene = MockData.scenes.firstOrNull { it.id == sceneId }
         ?: MockData.scenes.first().also { sceneId = it.id }
     val scene = resolvedScene
@@ -88,12 +123,41 @@ fun StudyFlowApp(
     Scaffold(
         topBar = {
             if (currentRoute.showsCourseContext()) {
-                StudyFlowTopBar(
-                    scenes = MockData.scenes,
-                    currentScene = scene,
-                    onSceneSelect = { sceneId = it },
-                    onHandwritingTest = { navController.navigateSmart("handwriting") },
-                )
+                Column {
+                    StudyFlowTopBar(
+                        scenes = MockData.scenes,
+                        currentScene = scene,
+                        onSceneSelect = { sceneId = it },
+                        onHandwritingTest = { navController.navigateSmart("handwriting") },
+                    )
+                    // 采集工坊快捷入口（48dp 触碰区）
+                    Surface(
+                        onClick = { navController.navigateSmart("bridge") },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp),
+                        shape = RoundedCornerShape(0.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.3f),
+                    ) {
+                        Row(
+                            Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(
+                                Icons.Filled.Add,
+                                contentDescription = "采集工坊",
+                                modifier = Modifier.size(20.dp),
+                                tint = MaterialTheme.colorScheme.primary,
+                            )
+                            Spacer(Modifier.size(10.dp))
+                            Text(
+                                "采集工坊 · 拍照、文件、语音与剪藏",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                }
             }
         },
         bottomBar = {
@@ -257,6 +321,9 @@ private fun StudyFlowNavHost(
                 scene = scene,
                 onOpenHandwriting = { navController.navigateSmart("handwriting") },
             )
+        }
+        composable("bridge") {
+            BridgeScreen(onClose = { navController.popBackStack() })
         }
         composable("home/review") {
             LocalSceneContent(scene, onOpenMaterials = { navController.navigateSmart("library/materials") }) {
