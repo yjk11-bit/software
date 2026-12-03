@@ -45,7 +45,7 @@
 | `chapter` | string | ✅ | 章节 |
 | `name` | string | ✅ | 知识点名，如「红黑树旋转」 |
 | `prereq` | string | ⭕ | 前置知识点 id，逗号分隔（如 `kp_bst,kp_rotation`） |
-| **`related_courses`** | string | ⭕ | **关联课程**（跨课程的知识点复用），逗号分隔 |
+| **`related_courses`** | string | ⭕ | **⚠️ deprecated（S5 决议 3）**：降为派生缓存字段，事实源迁至 `knowledge_point_relation` 关系表（`shared` 边）；跨课程复用 >50 条且查询复杂时触发图存储评估（ADR-001） |
 | `difficulty` | string | ⭕ | 难度 |
 | `source` | string | ⭕ | 来源 |
 | `version` | string | ⭕ | 默认 `v1` |
@@ -249,11 +249,11 @@
 
 ## 八、待定夺（不属本文档，但要标出来）
 
-| 项 | 谁定 | 何时 |
+| 项 | 谁定 | 何时 / 状态 |
 |---|---|---|
-| 出题权重公式的数值（0.4/0.2/0.2/0.15/0.05） | 队长 | **W8 前，本次不动**（手册 3.3 明确「待商量草案·数值勿改」） |
-| `related_courses` 是否要单独建表 | A | 若跨课程复用 >50 条再考虑，当前用逗号分隔够用 |
-| 是否引入 FSRS 做复习调度 | 队长 | W3 会上提 |
+| 出题权重公式的数值（0.4/0.2/0.2/0.15/0.05） | 队长 | **✅ S5 定案：v1 冻结基线**（数值勿改＝基线冻结+变更留痕；两新因子做修正/门控层，ADR-003） |
+| `related_courses` 是否要单独建表 | A | **✅ S5 定案：建 `knowledge_point_relation` 关系表**（prerequisite/related/shared），`related_courses` 降派生缓存标 deprecated（ADR-001，见 §十） |
+| 是否引入 FSRS 做复习调度 | 队长 | **✅ S5 定案：FSRS**（默认参数/shadow/遗忘映射 Again，只管何时复习，ADR-002） |
 
 ---
 
@@ -261,3 +261,51 @@
 
 **三对象 + 六标签 + 知识点关联 + 溯源三元组（doc_id/page/ord）+ 低置信标黄，就是 v1 契约的全部。**
 **代码已在 `backend/schema.sql` 落地，字段与本文逐字一致；5 个 Mock 的入参/返回形状不变，B 的界面只需要加约 10 行降级渲染。**
+
+---
+
+## 十、S5 拍板增补（2026-12-03）：`knowledge_point_relation` 关系表（A+ 轻量图谱）
+
+> 决议 3 / ADR-001：知识点关联采用「**轻量关系表为事实源、图谱为视图**」。v1 不建图数据库；`related_courses` 降派生缓存标 deprecated。以下为**草案 DDL 与契约要点**，完整字段/API 由 A 本周定稿并同步 `backend/schema.sql`（代码是契约的实现）。
+
+### 10.1 关系表草案 DDL
+
+```sql
+CREATE TABLE IF NOT EXISTS knowledge_point_relation (
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,
+  src_kp_id   TEXT NOT NULL,              -- 起点知识点 → knowledge_point.id
+  dst_kp_id   TEXT NOT NULL,              -- 终点知识点
+  edge_type   TEXT NOT NULL CHECK (edge_type IN ('prerequisite','related','shared')),
+  course_id   TEXT,                       -- shared 边跨课程时标注目标课程；其余可空
+  weight      REAL DEFAULT 1.0,           -- 边强度（可选，供串通修正用）
+  created_at  TEXT DEFAULT (datetime('now','localtime')),
+  UNIQUE (src_kp_id, dst_kp_id, edge_type)
+);
+CREATE INDEX IF NOT EXISTS idx_kpr_src ON knowledge_point_relation(src_kp_id, edge_type);
+CREATE INDEX IF NOT EXISTS idx_kpr_dst ON knowledge_point_relation(dst_kp_id, edge_type);
+```
+
+- **三类语义边**：`prerequisite`（前置，src 是 dst 的前置）/ `related`（关联）/ `shared`（跨课程共享/复用）。
+- **先修校验**（课程第二步）：查 `prerequisite` 边判断前置掌握度。
+- **串通因子**（ADR-003 修正层）：沿 `prerequisite`/`related` 边做**规则计算**，不做多跳图算法。
+- **公共图谱（v0.7）**：由关系表生成**只读视图/导出**，不单独建图存储。
+- **迁移**：`knowledge_point.prereq`（逗号分隔）与 `related_courses` 逐步迁为关系表行；旧字段保留为派生缓存（deprecated），读路径优先关系表。
+
+### 10.2 出题意愿字段（决议 9 / ADR-003 意愿层）
+
+出题任务新增意愿覆盖结构（草案，A 定稿）：
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| `must_include` | JSON array of kp_id | 必出白名单（知识点级） |
+| `exclude` | JSON array of kp_id | 排除黑名单（知识点级） |
+| `scope` | string | `task`（本次一次性，默认）/ `cycle`（复习周期偏好） |
+| `revoked_at` | string/null | 撤销时间戳；非空即失效 |
+
+### 10.3 出题 reason 输出结构（每题四字段）
+
+`base_score_breakdown`（五因子各贡献）/ `adjustment_reason`（修正原因）/ `user_override_reason`（用户指定/排除）/ `cold_start_flags`（如 `heat_cold_start`）。详见规格 §4.4 与 ADR-003。
+
+### 10.4 升级触发条件（写入 ADR-001，出现任一即重评图存储）
+
+① 跨课程复用关系 >50 条且查询复杂；② 公共图谱需多跳路径/中心度/社区发现；③ 串通因子需实时多跳且关系表性能不达标；④ 可视化需在线交互式图查询而非离线投影。
