@@ -12,7 +12,7 @@
 
 | # | 方法 | **入参** | 返回（Promise 解析值） | 调用点 | 真实依赖 |
 |---|---|---|---|---|---|
-| 1 | `MockASR.transcribe` | `(audioRef, fallbackText, fallbackConf)` | `{text, confidence, source*, engine, latencyMs}` | `addCap()` **L112** | sherpa-onnx · Qwen3-ASR（端侧 vs 云端**待 W3 Spike**） |
+| 1 | `MockASR.transcribe` | `(audioRef, fallbackText, fallbackConf)` | `{text, confidence, source*, engine, latencyMs}` | `addCap()` **L112** | sherpa-onnx · Qwen3-ASR（Spike 已结 A-W2-3·选型已定案） |
 | 2 | `MockOCR.recognize` | `(imageRef, fallbackText, fallbackConf)` | 同上 | `addCap()` **L113**（图片/手写共用） | PP-OCRv6 + 公式模块；四场景分别评测：代码截图 / 公式 / 古籍竖排 / 手写批注 |
 | 3 | `MockLLM.structure` | `(segments, noteTemplate)` | `{title, sections[{h,points:[],src}], segmentCount*, engine*}` | `structureNote()` **L172** | qwen3.8-flash；每段 `src` 引用必须保留 |
 | 4 | `MockRAG.search` | `(query, corpus)` | `[{title, meta, hit, tag}]` | `doSearch()` **L211** | sqlite-vec + embedding；按 课程/章节/知识点 三级组织 |
