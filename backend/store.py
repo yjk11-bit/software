@@ -12,12 +12,15 @@
 
 from __future__ import annotations
 
+import heapq
 import json
 import os
 import sqlite3
 import struct
+import sys
 import threading
 import uuid
+from array import array
 
 import rag
 
@@ -127,6 +130,78 @@ def decode_vec(raw) -> list[float]:
 
 def _pack_vec(vec) -> bytes:
     return encode_vec(vec)
+
+
+# ---- P03：常驻向量索引（一次读盘 + C 级解码，按库签名缓存复用） --------------
+# 瓶颈口径（README 性能纪律）：旧 search 每次全表读盘 + struct 解码 + Python 生成器
+# 打分，5 万块端到端 ~2.6s。此处把向量常驻内存（array('f')），打分走 math.sumprod，
+# 元数据只取 top-k，避免每次搬运全表 text/blob。写库后签名变化自动重建缓存。
+
+_CACHE_LOCK = threading.RLock()
+_VEC_CACHE: dict = {}  # db_path -> {"sig", "ids", "docs", "vecs", "lsh", "lsh_sig"}
+
+
+def _vec_signature(conn: sqlite3.Connection | None = None) -> tuple:
+    """廉价库签名（O(1) stat，避免每次 COUNT(*) 全表扫描）。
+
+    主库 + WAL/SHM 的 mtime_ns 与 size：任何已提交增删改都会改变它。
+    非 WAL 模式（本后端默认）每次 commit 都更新主库文件；WAL 模式一并 stat -wal/-shm。
+    """
+    path = db_path()
+    sig: list = []
+    for p in (path, path + "-wal", path + "-shm"):
+        try:
+            st = os.stat(p)
+            sig.extend((st.st_mtime_ns, st.st_size))
+        except OSError:
+            sig.extend((0, 0))
+    return tuple(sig)
+
+
+def decode_vec_fast(raw):
+    """float32 小端 blob → array('f')（C 级 frombytes，比 struct.unpack+list 快约 3×）。
+
+    兼容旧 JSON 文本数组；大端机器自动 byteswap 以匹配 encode_vec 的小端约定。
+    """
+    if isinstance(raw, (bytes, bytearray, memoryview)):
+        a = array("f")
+        a.frombytes(bytes(raw))
+        if sys.byteorder != "little":
+            a.byteswap()
+        return a
+    if isinstance(raw, str):
+        return array("f", json.loads(raw))
+    raise TypeError("unsupported vec storage type: %s" % type(raw).__name__)
+
+
+def _load_vec_index(conn: sqlite3.Connection) -> dict:
+    """常驻向量索引：{sig, ids, docs, vecs}。签名命中直接复用，否则一次读盘重建。"""
+    path = db_path()
+    sig = _vec_signature(conn)
+    with _CACHE_LOCK:
+        ent = _VEC_CACHE.get(path)
+        if ent is not None and ent["sig"] == sig:
+            return ent
+        rows = conn.execute(
+            "SELECT c.id, c.doc_id, v.vec FROM chunk c JOIN chunk_vec v ON v.chunk_id=c.id"
+        ).fetchall()
+        ids, docs, vecs = [], [], []
+        for r in rows:
+            ids.append(r[0])
+            docs.append(r[1])
+            vecs.append(decode_vec_fast(r[2]))
+        dims = {len(v) for v in vecs}
+        uniform_dim = next(iter(dims)) if len(dims) == 1 else None
+        ent = {"sig": sig, "ids": ids, "docs": docs, "vecs": vecs,
+               "uniform_dim": uniform_dim}
+        _VEC_CACHE[path] = ent
+        return ent
+
+
+def invalidate_vec_cache() -> None:
+    """显式清空常驻索引（换库/测试隔离用）；正常写库由签名变化自动失效。"""
+    with _CACHE_LOCK:
+        _VEC_CACHE.clear()
 
 
 # ---- corpus / ingest / search ----------------------------------------------
@@ -270,26 +345,56 @@ def search(
         return out
 
     emb = rag.get_embedder()
-    qv = emb.embed(q)
-    rows = conn.execute(
-        f"SELECT c.*, v.vec AS vec FROM chunk c JOIN chunk_vec v ON v.chunk_id=c.id{where}", params
-    ).fetchall()
+    qv = emb.embed(q)  # list[float]；实测 sumprod(list_q, array_v) 最快
+    qdim = len(qv)
+    idx = _load_vec_index(conn)
+    ids, docs, vecs = idx["ids"], idx["docs"], idx["vecs"]
+    n = len(ids)
+    sumprod = rag._sumprod
 
+    # corpus 过滤（内存）；过滤后为空 → 退化全库并标记 _corpus_fallback（不静默返回空）
     fallback = False
-    if not rows and doc_ids:
-        fallback = True
-        rows = conn.execute(
-            "SELECT c.*, v.vec AS vec FROM chunk c JOIN chunk_vec v ON v.chunk_id=c.id"
-        ).fetchall()
+    if doc_ids:
+        dset = set(doc_ids)
+        cand = [i for i in range(n) if docs[i] in dset]
+        if not cand:
+            fallback = True
+            cand = None  # 全库
+    else:
+        cand = None  # 全库
 
-    scored = [(rag.cosine(qv, decode_vec(r["vec"])), r) for r in rows]
-    scored.sort(key=lambda x: x[0], reverse=True)
+    # 精确打分（C 级 math.sumprod）+ top-k。维度一致走无守卫快路径；
+    # 混合维度（历史数据）逐块守卫，不等长记 -1 不参与命中。
+    if cand is None and idx.get("uniform_dim") == qdim:
+        scores = [sumprod(qv, v) for v in vecs]
+        top = heapq.nlargest(k, zip(scores, ids))
+    else:
+        rng = cand if cand is not None else range(n)
+        scores = [sumprod(qv, vecs[i]) if len(vecs[i]) == qdim else -1.0 for i in rng]
+        top = heapq.nlargest(k, zip(scores, (ids[i] for i in rng)))
 
-    hits = [(s, r) for s, r in scored if s >= threshold]
-    out = [_row_to_item(r, s) for s, r in hits[:k]]
-    if fallback:
-        for it in out:
+    top = [(s, cid) for s, cid in top if s >= threshold]
+    if not top:
+        if own:
+            conn.close()
+        return []
+
+    # 只取 top-k 元数据（避免每次搬运全表 text/blob）
+    top_ids = [cid for _, cid in top]
+    placeholders = ",".join("?" * len(top_ids))
+    rows = conn.execute(
+        f"SELECT * FROM chunk WHERE id IN ({placeholders})", tuple(top_ids)
+    ).fetchall()
+    by_id = {r["id"]: r for r in rows}
+    out = []
+    for s, cid in top:
+        r = by_id.get(cid)
+        if r is None:
+            continue
+        it = _row_to_item(r, s)
+        if fallback:
             it["_corpus_fallback"] = True
+        out.append(it)
     if own:
         conn.close()
     return out

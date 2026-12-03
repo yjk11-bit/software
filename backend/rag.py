@@ -247,8 +247,23 @@ def get_llm() -> BailianLLM | None:
     return None
 
 
-def cosine(a: list[float], b: list[float]) -> float:
-    """两个已归一化向量的余弦相似度 = 点积（零除安全）。"""
+# math.sumprod（Python 3.12+）是 C 级融合点积，比 sum(x*y for ...) 快约 3×，
+# 且用扩展精度累加（实测与旧实现误差 ~1e-17）。旧版本回退到等长 zip 求和，语义不变。
+try:
+    _sumprod = math.sumprod
+except AttributeError:  # pragma: no cover - Python < 3.12
+    def _sumprod(p, q):
+        return sum(x * y for x, y in zip(p, q))
+
+
+def cosine(a, b) -> float:
+    """两个已归一化向量的余弦相似度 = 点积（零除安全）。
+
+    等长时走 C 级 math.sumprod（快约 3×）；不等长时保留旧 zip 截断行为，
+    兼容历史混合维度数据（不抛异常）。
+    """
+    if len(a) == len(b):
+        return _sumprod(a, b)
     return sum(x * y for x, y in zip(a, b))
 
 

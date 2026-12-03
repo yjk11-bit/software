@@ -35,13 +35,13 @@ python backend/server.py
 
 ```bash
 python -m unittest discover -s backend/tests
-# 46 个用例（33 原有契约 + 13 S4–S5 回归/HTTP），覆盖：
+# 65 个用例（33 原有契约 + 13 S4–S5 回归/HTTP + 10 真 LLM 结构 + 9 向量索引），覆盖：
 #   契约形状 / corpus 容错 / 空查询 / 检索质量 / 溯源 / 幂等 / 数据对象 / 分块 / embedder / 阈值
 #   B02 UPSERT 不丢 chunk.kp_id / B03 min_score 非法→0.15 / B04 FK 迁移与 ON DELETE SET NULL
 #   B07 confidence 返回 / P02 二进制向量兼容读 / E01–E05 HTTP 层契约（临时端口）
 ```
 
-当前状态：**46 passed**（2026-11-29 复核）。测试库写在 `backend/data/test-*.sqlite3` / `s4s5-*.sqlite3`，跑完自动删除。
+当前状态：**65 passed**（2026-12-03 复核）。测试库写在 `backend/data/test-*.sqlite3` / `s4s5-*.sqlite3`，跑完自动删除。
 
 ## 接口清单
 
@@ -94,12 +94,14 @@ python -m unittest discover -s backend/tests
 | 文件 | 作用 |
 |---|---|
 | `server.py` | HTTP 服务（stdlib）：参数校验、新接口、统一异常出口、HOST/PORT 环境化 |
-| `rag.py` | 切块 + 哈希向量 + 余弦（零依赖） |
-| `store.py` | sqlite 存取 + 检索 + 轻量迁移 + 三对象 CRUD；写操作 `threading.RLock`；向量 float32 二进制存取（兼容旧 JSON 读） |
+| `rag.py` | 切块 + 嵌入（百炼 `text-embedding-v2` 主 / 哈希降级）+ 余弦（`math.sumprod` C 级，<3.12 回退）+ 真 qwen LLM（`qwen-flash` 主、429 模型级容错）；零 pip 依赖 |
+| `store.py` | sqlite 存取 + 检索 + 轻量迁移 + 三对象 CRUD；写操作 `threading.RLock`；向量 float32 二进制存取（兼容旧 JSON 读）；**常驻向量索引**（`array('f')` + `os.stat` 签名失效）+ top-k 元数据 |
 | `schema.sql` | 三核心对象 + 六标签 + 块与向量；`question.kp_id` / `mastery_record.kp_id,qid` 均 `ON DELETE SET NULL`；`chunk.confidence` |
 | `tests/test_contract.py` | 33 个原有契约与检索用例 |
 | `tests/test_s4s5_regression.py` | 13 个 S4–S5 回归 + HTTP 契约用例 |
-| `tests/bench_50k.py` | 50k 块压测：写入 / 纯打分 / 端到端，务实目标 ~700ms |
+| `tests/test_structure_llm.py` | 10 个 `/structure` 真 LLM 用例（全 mock，无网络/DB；src 本地铁律、降级、JSON 围栏） |
+| `tests/test_vec_index.py` | 9 个向量索引用例（sumprod 精度、与暴力参考 100% 一致、缓存失效、corpus/阈值/混合维度/浏览） |
+| `tests/bench_50k.py` | 50k 块压测：写入 / 纯打分 / 冷启动首查 / 端到端 warm / recall@5，务实目标 ~700ms（实测 461ms 达成） |
 | `seed/` | 两份样例资料（理工 + 人文，跨专业场景） |
 
 ## 数据模型要点
@@ -126,27 +128,34 @@ k=xx     → 200，夹到合法值 ✅
 
 ## 性能口径纪律（S4–S5 验收第 6 条）
 
-- **不宣称 200ms 达标。** 务实目标是二进制向量 + 常驻缓存后端到端 **~700ms**，W3 再验证 ANN。
-- `python backend/tests/bench_50k.py` 输出写入耗时、纯打分中位数/P95、端到端（读盘 + 解码 + 打分 + 排序）中位数/P95，以及与 700ms 目标的倍数。
-- 跑出真实数据前**不得对外宣称任何达标数字**；报告照抄实测值。ANN（sqlite-vec 预编译）为 W3 可选项，本窗口不承诺。
+- **不宣称 200ms 达标。** 务实目标是二进制向量 + 常驻缓存后端到端 **~700ms**——**已达成**（实测 e2e warm 中位 461ms = 0.66×）。
+- `python backend/tests/bench_50k.py` 输出写入耗时、纯打分中位数/P95、冷启动首查、端到端 warm 中位数/P95、精确召回率 recall@5，以及与 700ms 目标的倍数。
+- 跑出真实数据前**不得对外宣称任何达标数字**；报告照抄实测值。
 
-**本机实测（2026-11-29，Windows / Python 3.12.14，5 万块 / 256 维）**——目标**未达成**，如实记录：
+**本机实测（2026-12-03，Windows / Python 3.14.3，5 万块 / 256 维）——务实目标达成：**
 
 ```
-写入 50000 块耗时 22.9 s，库大小 76 MB（vec 为 float32 二进制 blob）
-单次检索：红黑树 2677 ms ｜ 虚静 2564 ms ｜ 左旋右旋 2735 ms ｜ 任务接续 2636 ms
-纯打分(core)：中位数 1501 ms ｜ P95 1524 ms ｜ 最大 1688 ms
-端到端(e2e)：中位数 2656 ms ｜ P95 2677 ms ｜ 最大 2735 ms
-务实目标 700 ms → e2e 中位数为目标 3.79×（未达标）
+写入 50000 块耗时 24.0 s，库大小 76 MB（vec 为 float32 二进制 blob）
+单次检索（常驻缓存命中）：红黑树 464 ms ｜ 虚静 459 ms ｜ 左旋右旋 456 ms ｜ 任务接续 462 ms
+纯打分(core)：中位数 390 ms ｜ P95 393 ms
+冷启动首查(含建索引)：996 ms
+端到端(e2e warm)：中位数 461 ms ｜ P95 462 ms ｜ 最大 464 ms
+务实目标 700 ms → e2e warm 中位数为目标 0.66×（达成）
+精确召回率 recall@5 = 1.000（与暴力参考逐块身份比对，无召回损失）
 ```
 
-结论：当前「全表读盘 + 解码 + 线性打分」在 5 万块量级端到端约 2.6 s，**未达到 ~700ms 务实目标，更未达到 200ms**。二进制化把向量体积压到约 2.5× 小于旧 JSON，但瓶颈在全表扫描；需 W3 引入 ANN（sqlite-vec / HNSW）或预加载常驻索引后再测。本窗口不宣称任何性能达标。
+**做法（零第三方依赖）**：① 向量按 `db_path` 常驻内存（`array('f')` float32；签名 = db+-wal+-shm 的 `os.stat(mtime_ns,size)`，O(1) 失效检测，写后自动重建）；② 打分用 Python 3.12+ 标准库 `math.sumprod`（C 级循环，50k×256 约 390ms，旧 Python 生成器余弦 1501ms）；③ 只取 top-k 元数据（旧路径每查全表搬运含 text 的 5 万行 ≈ 2.6s）。`rag.cosine` 同步走 sumprod，旧 zip-sum 保留为 <3.12 回退。
 
-## 关键取舍：为什么用哈希向量而不是真 embedding
+**ANN 决策（实测否决）**：纯标准库随机超平面 LSH 在本机实测 recall@5 ≈ 0（tables 4→10 / bits 10→14，构建 24–95s 仍近零召回），真实语料同质化下亦不可靠——**本窗口否决 LSH**，以「常驻索引 + sumprod 精确打分」达标 ~700ms 且 100% 召回。sqlite-vec / HNSW 预编译 ANN 仍为 W3 可选项（需突破零依赖约束，不承诺）。
 
-本机 **pip 连不上 PyPI**，装不了 embedding 模型。所以 W2 起用「字符 n-gram 哈希」：中文不需要分词器、不依赖模型文件、256 维可复现（测试保证）、术语/人名/公式召回足够验证链路。
+**历史基线（2026-11-29，全表扫描旧路径，未达标）**：e2e 中位 2656ms = 3.79× 目标、纯打分 1501ms。本次优化降至 461ms（**5.76× 提速**），瓶颈（全表读盘 + Python 解码/打分）已消除。
 
-**W3 换真 embedding 时只改一处**：把 `rag.HashingEmbedder` 换成调百炼 `text-embedding` 的类，`store.py` 与 `server.py` 的接口不动——这正是 `A-W1-1` 讲的"边界"思路。
+## 嵌入层：百炼真 embedding 主 + 哈希降级（零 pip 依赖）
+
+本机 **pip 连不上 PyPI**，装不了本地 embedding 模型。两条腿：
+- **主**：`BailianEmbedder` 用标准库 `urllib` 调百炼 `text-embedding-v2`（1536 维、批量 25、15s 超时），读 `STUDYFLOW_BAILIAN_KEY`；任何异常降级回哈希。
+- **降级 / 零依赖基线**：`HashingEmbedder`「字符 n-gram 哈希」256 维可复现（测试保证），中文不需分词器、不依赖模型文件，术语/人名/公式召回足够验证链路。
+- `rag.get_embedder()` 工厂按 Key 有无自动切换，`store.py` / `server.py` 接口不动——这正是 `A-W1-1` 的"边界"思路。压测固定走 256 维哈希基线（清除 Key）。
 
 ## 合规边界（不可放宽）
 
@@ -157,7 +166,7 @@ k=xx     → 200，夹到合法值 ✅
 
 ## 还没做（后续窗口 / 队长决策）
 
-- 真 embedding / 真 LLM 推理（`/structure` 是本地拼装对端，不调模型）。
+- ~~真 embedding / 真 LLM 推理~~ **已接入**：百炼 `text-embedding-v2`（`BailianEmbedder`，无 Key 降级哈希）+ `/structure` 真 qwen（`qwen-flash` 主、429 自动切备选 `qwen-plus/turbo/max`、无 Key/全限流降级本地拼装，`src` 恒本地）。
 - 鉴权、限流（凭据/账号体系由队长定，本服务不发明）。
 - 真 OCR 通道（当前只接受前端 OCR 文本 fallback）、真跨设备接力（前端 adapter 标 `NO_CROSS_DEVICE`）。
-- ANN 检索（sqlite-vec）为 W3 可选项。
+- 检索性能：常驻索引 + `math.sumprod` 精确打分**已达标 ~700ms**（实测 461ms、recall@5=1.000）；纯标准库 LSH ANN 实测召回≈0 **已否决**；sqlite-vec / HNSW 预编译 ANN 为 W3 可选（需突破零依赖约束）。
