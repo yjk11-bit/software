@@ -53,6 +53,7 @@ import cn.csu.studyflow.data.model.Scene
 import cn.csu.studyflow.ui.components.StudyFlowTopBar
 import cn.csu.studyflow.ui.screens.BridgeScreen
 import cn.csu.studyflow.ui.screens.CourseHomeScreen
+import cn.csu.studyflow.ui.screens.DataManagementScreen
 import cn.csu.studyflow.ui.screens.HandwritingTestScreen
 import cn.csu.studyflow.ui.screens.KernelWorkspaceScreen
 import cn.csu.studyflow.ui.screens.LearningScreen
@@ -314,7 +315,11 @@ private fun StudyFlowNavHost(
                 reduceMotion = reduceMotion,
                 onReduceMotionChange = onReduceMotionChange,
                 onOpenLab = { navController.navigateSmart("profile/lab") },
+                onOpenDataManagement = { navController.navigateSmart("profile/data") },
             )
+        }
+        composable("profile/data") {
+            DataManagementScreen(sceneId = scene.id)
         }
         composable("profile/lab") {
             KernelWorkspaceScreen(

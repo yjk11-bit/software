@@ -39,6 +39,7 @@ fun ProfileScreen(
     reduceMotion: Boolean,
     onReduceMotionChange: (Boolean) -> Unit,
     onOpenLab: () -> Unit,
+    onOpenDataManagement: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     LazyColumn(
@@ -109,6 +110,28 @@ fun ProfileScreen(
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
+                }
+            }
+        }
+        item(key = "profile:data") {
+            Card(Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(16.dp)) {
+                    Text("本地数据管理", style = MaterialTheme.typography.titleMedium)
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        text = "查看当前存储的错题、笔记、计划等本地数据，支持一键清除。所有数据仅存储在设备本地，不上传云端。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Spacer(Modifier.height(16.dp))
+                    Button(
+                        onClick = onOpenDataManagement,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp),
+                    ) {
+                        Text("查看本地数据")
+                    }
                 }
             }
         }

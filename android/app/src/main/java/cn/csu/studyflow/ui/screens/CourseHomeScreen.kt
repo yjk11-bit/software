@@ -46,6 +46,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import cn.csu.studyflow.data.local.StudyFlowPersistence
 import cn.csu.studyflow.data.model.Scene
 import cn.csu.studyflow.ui.state.TaskCompletionState
 import kotlinx.coroutines.launch
@@ -85,6 +86,17 @@ fun CourseHomeScreen(
     // 仅用于识别本次完成操作；旧 Snackbar 不得撤销之后的新操作。
     val completionOperations = remember { mutableStateMapOf<String, Int>() }
 
+    // 持久化：从 SharedPreferences 恢复已完成任务，任务切换时落盘。
+    val context = androidx.compose.ui.platform.LocalContext.current
+    androidx.compose.runtime.LaunchedEffect(scene.id) {
+        val saved = StudyFlowPersistence.loadPrefs(context)["completed_${scene.id}"]
+        if (!saved.isNullOrBlank()) {
+            saved.split(",").filter { it.isNotBlank() }.forEach { id ->
+                completionState.complete(id)
+            }
+        }
+    }
+
     val quickActions = listOf(
         QuickAction("搜索", Icons.Filled.Search, onOpenSearch),
         QuickAction("资料", Icons.Filled.List, onOpenMaterials),
@@ -96,9 +108,15 @@ fun CourseHomeScreen(
         completionOperations[task.id] = operation
         if (completionState.isCompleted(task.id)) {
             completionState.undo(task.id)
-            return
+        } else {
+            completionState.complete(task.id)
         }
-        completionState.complete(task.id)
+        // 落盘到 SharedPreferences
+        StudyFlowPersistence.savePref(
+            context,
+            key = "completed_${scene.id}",
+            value = completionState.completedIds.joinToString(","),
+        )
         scope.launch {
             val result = snackbarHostState.showSnackbar(
                 message = "已完成「${task.title}」",
