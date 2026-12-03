@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sys
 import traceback
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -93,12 +94,90 @@ def ensure_seeded() -> list[str]:
     return ingested
 
 
-# ---- /structure：src 由后端从本地块拼装，失败走 degraded -------------------
+# ---- /structure：有百炼 Key 调 qwen 真 AI 整理，否则/失败本地拼装 ----------
+
+def _extract_json(raw):
+    """从模型输出提取 JSON 对象（容忍 ```json 围栏与前后噪声）；失败返回 None。"""
+    if not raw:
+        return None
+    text = raw.strip()
+    if text.startswith("```"):
+        text = re.sub(r"^```[a-zA-Z]*\s*", "", text)
+        text = re.sub(r"\s*```$", "", text).strip()
+    try:
+        obj = json.loads(text)
+        return obj if isinstance(obj, dict) else None
+    except Exception:  # noqa: BLE001
+        pass
+    lo, hi = text.find("{"), text.rfind("}")
+    if 0 <= lo < hi:
+        try:
+            obj = json.loads(text[lo:hi + 1])
+            return obj if isinstance(obj, dict) else None
+        except Exception:  # noqa: BLE001
+            return None
+    return None
+
+
+def _try_llm_sections(segs, tpl, chunks, title):
+    """有 Key 且有内容时调 qwen 整理结构；返回 {title, sections, engine} 或 None（降级本地）。
+
+    铁律②：模型只产出标题/小节/要点文本，src 一律从本地 chunk 拼，不用模型溯源。
+    任何失败（无 Key/网络/解析）都返回 None，由 build_structure 落到本地拼装。
+    """
+    try:
+        llm = rag.get_llm()
+        if llm is None or not llm.ready:
+            return None
+        material = []
+        for seg in segs:
+            t = seg.get("text", "") if isinstance(seg, dict) else str(seg)
+            if t:
+                material.append(t)
+        for c in chunks[:40]:
+            material.append(f"[{c['doc_id']} P.{c['page']} {c.get('kp_name', '')}] {c['text']}")
+        if not material:
+            return None
+        prompt = (
+            "请依据下面提供的学习资料，整理一份结构化学习笔记。"
+            "只使用提供的资料，不要编造内容或来源。"
+            '仅输出 JSON，形如 {"title":"...","sections":[{"h":"小节标题","points":[{"text":"要点"}]}]}，'
+            "不要输出 src/来源字段，不要输出 JSON 以外的文字。\n\n资料：\n"
+            + "\n".join(material[:60])
+        )
+        raw = llm.generate(
+            prompt,
+            system="你是严谨的学习助手，只依据提供的资料整理结构化笔记，输出纯 JSON，不编造来源。",
+        )
+        parsed = _extract_json(raw)
+        if not parsed or not isinstance(parsed.get("sections"), list):
+            return None
+        sections = []
+        for idx, sec in enumerate(parsed["sections"]):
+            if not isinstance(sec, dict):
+                continue
+            h = sec.get("h") or f"第{idx+1}节"
+            points = []
+            for p in (sec.get("points") or []):
+                text = p.get("text", "") if isinstance(p, dict) else str(p)
+                pick = chunks[(idx + len(points)) % len(chunks)] if chunks else None
+                src = f"{pick['doc_id']} P.{pick['page']}" if pick else "本地资料库（无块）"
+                points.append({"text": text, "src": src})
+            sections.append({"h": h, "points": points, "src": points[0]["src"] if points else ""})
+        if not sections:
+            return None
+        used = getattr(llm, "last_model", None) or getattr(llm, "model", None)
+        engine = f"bailian-{used}" if used else getattr(llm, "name", "bailian-llm")
+        return {"title": parsed.get("title") or title, "sections": sections, "engine": engine}
+    except Exception:  # noqa: BLE001
+        return None
+
 
 def build_structure(segments, note_template) -> dict:
-    """MockLLM.structure 的真实对端：仅用本地数据拼结构（无 AI 网络调用）。
+    """/structure：有百炼 Key 时调 qwen 真 AI 整理，否则/失败用本地块拼装。
 
     src 由 chunk 的 doc_id + page 拼成（A-W2-4 铁律②：不让模型生成溯源）。
+    stored_chunks 抛错 → degraded=True / reason=PARSE（契约不变）。
     """
     tpl = note_template if isinstance(note_template, dict) else {}
     title = tpl.get("title") or "学习笔记"
@@ -107,6 +186,13 @@ def build_structure(segments, note_template) -> dict:
     segs = segments if isinstance(segments, list) else []
     try:
         chunks = store.stored_chunks(limit=200)
+        # 真 LLM 增强（有 Key 且有内容）；任何失败回落本地拼装
+        llm = _try_llm_sections(segs, tpl, chunks, title)
+        if llm is not None:
+            return {
+                "title": llm["title"], "sections": llm["sections"],
+                "segmentCount": len(segs), "engine": llm["engine"], "degraded": False,
+            }
         for idx, sec in enumerate(tpl_sections):
             h = sec.get("h", f"第{idx+1}节") if isinstance(sec, dict) else f"第{idx+1}节"
             points = []

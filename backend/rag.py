@@ -15,7 +15,9 @@ import json as _json
 import math
 import os
 import re
+import time
 import unicodedata
+import urllib.error
 import urllib.request
 from typing import Sequence
 
@@ -26,6 +28,17 @@ BAILIAN_URL = "https://dashscope.aliyuncs.com/api/v1/services/embeddings/text-em
 BAILIAN_MODEL = "text-embedding-v2"
 BAILIAN_MAX_BATCH = 25
 BAILIAN_TIMEOUT = 15  # seconds
+
+# 文本生成（LLM）：用于 /structure 真 AI 整理（溯源仍由本地块拼）。
+# 主模型 qwen-flash（ cheapest、实测可用）；某模型 429 限流时按序切换备选模型
+# （百炼限流按主账号×模型独立计算，官方最佳实践即「遇限流换备选模型」）。
+BAILIAN_LLM_URL = "https://dashscope.aliyuncs.com/api/v1/services/aigc/text-generation/generation"
+BAILIAN_LLM_MODEL = "qwen-flash"
+BAILIAN_LLM_FALLBACK_MODELS = ["qwen-plus", "qwen-turbo", "qwen-max"]
+BAILIAN_LLM_TIMEOUT = 30  # seconds
+# 免费额度 QPS 较紧：对 5xx / 网络抖动做有限退避重试（仍失败则降级本地）。
+BAILIAN_LLM_MAX_RETRIES = 2
+BAILIAN_LLM_RETRY_BACKOFF = 1.5  # seconds，线性递增
 
 
 def normalize(text: str) -> str:
@@ -138,6 +151,100 @@ def get_embedder() -> HashingEmbedder | BailianEmbedder:
     if key:
         return BailianEmbedder(api_key=key)
     return HashingEmbedder(dim=DIM)
+
+
+class BailianLLM:
+    """阿里云百炼 qwen 文本生成 adapter（主 qwen-flash，429 自动切换备选模型）。
+
+    - 读环境变量 STUDYFLOW_BAILIAN_KEY；无 Key/网络/解析失败一律返回 None，
+      由调用方降级到本地拼装，绝不抛死、绝不伪造。
+    - 溯源（src）不由模型生成：调用方只用模型产出的标题/小节/要点文本，
+      src 仍从本地 chunk 拼（A-W2-4 铁律②）。
+    """
+
+    def __init__(self, api_key: str | None = None, timeout: int = BAILIAN_LLM_TIMEOUT,
+                 model: str = BAILIAN_LLM_MODEL,
+                 max_retries: int = BAILIAN_LLM_MAX_RETRIES,
+                 retry_backoff: float = BAILIAN_LLM_RETRY_BACKOFF,
+                 fallback_models: Sequence[str] = BAILIAN_LLM_FALLBACK_MODELS) -> None:
+        self.api_key = api_key or os.environ.get("STUDYFLOW_BAILIAN_KEY", "")
+        self.timeout = timeout
+        self.model = model
+        self.name = f"bailian-{model}"
+        self.max_retries = max_retries
+        self.retry_backoff = retry_backoff
+        self.fallback_models = list(fallback_models)
+        self.last_model: str | None = None  # 最近一次成功实际使用的模型
+
+    @property
+    def ready(self) -> bool:
+        return bool(self.api_key)
+
+    def generate(self, prompt: str, system: str = "") -> str | None:
+        """返回模型文本；任何失败返回 None（调用方降级）。
+
+        模型级容错：主模型 429 限流 → 按序切换备选模型（百炼官方最佳实践）；
+        单模型 5xx/网络抖动 → 有限退避重试；鉴权/参数/解析错误立即降级，绝不抛死。
+        成功时记录 self.last_model 供调用方标注真实 engine。
+        """
+        if not self.api_key:
+            return None
+        messages = []
+        if system:
+            messages.append({"role": "system", "content": system})
+        messages.append({"role": "user", "content": prompt})
+        models = [self.model] + [m for m in self.fallback_models if m != self.model]
+        for model in models:
+            body = _json.dumps({
+                "model": model,
+                "input": {"messages": messages},
+                "parameters": {"result_format": "message"},
+            }).encode("utf-8")
+            for attempt in range(self.max_retries + 1):
+                try:
+                    req = urllib.request.Request(
+                        BAILIAN_LLM_URL, data=body,
+                        headers={"Authorization": f"Bearer {self.api_key}",
+                                 "Content-Type": "application/json"},
+                        method="POST",
+                    )
+                    with urllib.request.urlopen(req, timeout=self.timeout) as resp:
+                        data = _json.loads(resp.read().decode("utf-8"))
+                    out = data.get("output", {})
+                    choices = out.get("choices") or []
+                    content = choices[0].get("message", {}).get("content") if choices else out.get("text")
+                    if content:
+                        self.last_model = model
+                        return content
+                    break  # 空响应 → 换备选模型
+                except urllib.error.HTTPError as exc:
+                    if exc.code == 429:
+                        print(f"[BailianLLM] {model} 限流(429)，切换备选模型。", flush=True)
+                        break  # 换下一个模型
+                    if exc.code in (500, 502, 503, 504) and attempt < self.max_retries:
+                        time.sleep(self.retry_backoff * (attempt + 1))
+                        continue
+                    print(f"[BailianLLM] API 调用失败：HTTP {exc.code}；降级本地拼装。", flush=True)
+                    return None
+                except urllib.error.URLError as exc:
+                    if attempt < self.max_retries:
+                        time.sleep(self.retry_backoff * (attempt + 1))
+                        continue
+                    print(f"[BailianLLM] 网络失败：{exc}；降级本地拼装。", flush=True)
+                    return None
+                except Exception as exc:  # noqa: BLE001
+                    print(f"[BailianLLM] API 调用失败：{exc}；降级本地拼装。", flush=True)
+                    return None
+        print("[BailianLLM] 所有模型均限流/无响应；降级本地拼装。", flush=True)
+        return None
+
+
+def get_llm() -> BailianLLM | None:
+    """工厂：STUDYFLOW_BAILIAN_KEY 非空 → BailianLLM；否则 None（调用方走本地）。"""
+    key = os.environ.get("STUDYFLOW_BAILIAN_KEY", "")
+    if key:
+        return BailianLLM(api_key=key)
+    return None
 
 
 def cosine(a: list[float], b: list[float]) -> float:
