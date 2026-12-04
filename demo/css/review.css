@@ -1,0 +1,303 @@
+/* StudyFlow B7 独立复习页：暖纸、墨绿、低干扰。所有选择器限制在模块内。 */
+.sfr-mount {
+  display: block;
+  min-width: 0;
+}
+
+.sfr-root {
+  --sfr-ink: #26372f;
+  --sfr-ink-2: #66736a;
+  --sfr-paper: #f7f2e8;
+  --sfr-paper-deep: #eee4d2;
+  --sfr-card: #fffdf8;
+  --sfr-line: #ded5c4;
+  --sfr-green: #2f6b53;
+  --sfr-green-dark: #245440;
+  --sfr-green-soft: #e4efe7;
+  --sfr-amber: #9a6a24;
+  --sfr-amber-soft: #fff4dc;
+  --sfr-red: #9b493f;
+  --sfr-red-soft: #fff0eb;
+  --sfr-shadow: 0 8px 28px rgba(67, 53, 32, .08);
+  box-sizing: border-box;
+  width: 100%;
+  max-width: 1080px;
+  margin: 0 auto;
+  padding: 20px;
+  color: var(--sfr-ink);
+  color-scheme: light;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+  font-size: 15px;
+  line-height: 1.65;
+  background-color: var(--sfr-paper);
+  background-image: radial-gradient(rgba(103, 82, 45, .035) .7px, transparent .7px);
+  background-size: 8px 8px;
+  border: 1px solid var(--sfr-line);
+  border-radius: 18px;
+}
+
+.sfr-root *,
+.sfr-root *::before,
+.sfr-root *::after { box-sizing: border-box; }
+
+.sfr-root h1,
+.sfr-root h2,
+.sfr-root h3,
+.sfr-root h4,
+.sfr-root p { margin-top: 0; }
+
+.sfr-root h1 { margin-bottom: 6px; font-size: clamp(25px, 4vw, 34px); line-height: 1.25; letter-spacing: .02em; }
+.sfr-root h2 { margin-bottom: 6px; font-size: 21px; line-height: 1.35; }
+.sfr-root h3 { margin-bottom: 8px; font-size: 17px; line-height: 1.4; }
+.sfr-root h4 { margin-bottom: 8px; font-size: 14px; line-height: 1.5; }
+.sfr-root p { margin-bottom: 10px; }
+.sfr-root small { color: var(--sfr-ink-2); font-size: 12px; }
+.sfr-root button,
+.sfr-root input,
+.sfr-root select { font: inherit; }
+
+.sfr-hero {
+  position: relative;
+  overflow: hidden;
+  padding: 24px;
+  border: 1px solid #e4d9c6;
+  border-radius: 15px;
+  background: linear-gradient(145deg, rgba(255, 253, 248, .98), rgba(246, 236, 216, .92));
+  box-shadow: var(--sfr-shadow);
+}
+
+.sfr-hero::after {
+  content: "";
+  position: absolute;
+  right: -35px;
+  top: -65px;
+  width: 180px;
+  height: 180px;
+  border: 1px solid rgba(91, 113, 82, .12);
+  border-radius: 50%;
+  box-shadow: 0 0 0 25px rgba(91, 113, 82, .035), 0 0 0 50px rgba(91, 113, 82, .025);
+  pointer-events: none;
+}
+
+.sfr-eyebrow { margin-bottom: 10px; color: var(--sfr-green); font-size: 12px; font-weight: 700; letter-spacing: .12em; text-transform: uppercase; }
+.sfr-title-row { position: relative; z-index: 1; display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; }
+.sfr-titles p { max-width: 650px; margin-bottom: 0; color: var(--sfr-ink-2); }
+.sfr-mode { flex: 0 0 auto; padding: 4px 10px; border-radius: 999px; font-size: 12px; font-weight: 700; white-space: nowrap; }
+.sfr-mode.is-mock { color: #805818; background: #f8e8bd; border: 1px solid #e8d09a; }
+.sfr-mode.is-real { color: var(--sfr-green-dark); background: var(--sfr-green-soft); border: 1px solid #c5ddce; }
+.sfr-course { position: relative; z-index: 1; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 18px; }
+.sfr-course-label { color: var(--sfr-ink-2); font-size: 12px; }
+.sfr-course strong { font-size: 16px; }
+.sfr-course-code { padding: 1px 8px; color: var(--sfr-ink-2); background: rgba(255, 255, 255, .6); border: 1px solid var(--sfr-line); border-radius: 6px; font-size: 12px; }
+.sfr-toolbar { position: relative; z-index: 1; display: flex; flex-wrap: wrap; gap: 9px; margin-top: 18px; }
+
+.sfr-button {
+  min-height: 44px;
+  padding: 9px 15px;
+  color: var(--sfr-ink);
+  background: var(--sfr-card);
+  border: 1px solid var(--sfr-line);
+  border-radius: 10px;
+  cursor: pointer;
+  touch-action: manipulation;
+  transition: border-color .16s ease, background-color .16s ease, transform .16s ease;
+}
+.sfr-button:hover:not(:disabled) { border-color: var(--sfr-green); background: #fff; }
+.sfr-button:active:not(:disabled) { transform: translateY(1px); }
+.sfr-button:disabled { opacity: .55; cursor: not-allowed; }
+.sfr-button:focus-visible,
+.sfr-root input:focus-visible,
+.sfr-root select:focus-visible,
+.sfr-root summary:focus-visible { outline: 3px solid rgba(47, 107, 83, .28); outline-offset: 2px; }
+.sfr-primary { color: #fff; background: var(--sfr-green); border-color: var(--sfr-green); font-weight: 700; }
+.sfr-primary:hover:not(:disabled) { color: #fff; background: var(--sfr-green-dark); }
+.sfr-secondary { color: var(--sfr-green-dark); background: #f4f8f3; border-color: #bfd2c4; }
+.sfr-quiet { color: var(--sfr-ink-2); background: transparent; }
+.sfr-danger-quiet { color: var(--sfr-red); background: var(--sfr-red-soft); border-color: #e7c5bc; }
+
+.sfr-notices { position: relative; z-index: 1; margin-top: 12px; }
+.sfr-state { padding: 14px 16px; margin: 10px 0; color: var(--sfr-ink-2); background: rgba(255, 253, 248, .8); border: 1px dashed var(--sfr-line); border-radius: 11px; }
+.sfr-state p { margin: 4px 0 0; }
+.sfr-state-title { color: var(--sfr-ink); }
+.sfr-state-loading { border-style: solid; border-left: 4px solid var(--sfr-green); }
+.sfr-state-loading .sfr-state-title::before { content: "◌"; display: inline-block; margin-right: 8px; color: var(--sfr-green); }
+.sfr-state-empty { background: rgba(247, 242, 232, .65); }
+.sfr-state-error { color: #773e37; background: var(--sfr-red-soft); border: 1px solid #e5bcb2; }
+.sfr-state-error .sfr-state-title { color: #773e37; }
+.sfr-state-warning { color: #76521d; background: var(--sfr-amber-soft); border: 1px solid #e7cd98; }
+.sfr-state-warning .sfr-state-title { color: #76521d; }
+.sfr-state-success { color: var(--sfr-green-dark); background: var(--sfr-green-soft); border: 1px solid #c2d8c8; }
+.sfr-state-success .sfr-state-title { color: var(--sfr-green-dark); }
+
+.sfr-main { margin-top: 16px; }
+.sfr-steps { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-bottom: 14px; }
+.sfr-step { position: relative; min-height: 50px; color: var(--sfr-ink-2); background: rgba(255, 253, 248, .66); font-weight: 650; }
+.sfr-step.is-active { color: #fff; background: var(--sfr-green); border-color: var(--sfr-green); box-shadow: 0 4px 14px rgba(47, 107, 83, .16); }
+.sfr-step.is-active:hover:not(:disabled) { color: #fff; background: var(--sfr-green-dark); }
+
+.sfr-panel { padding: 22px; background: var(--sfr-card); border: 1px solid var(--sfr-line); border-radius: 14px; box-shadow: 0 5px 20px rgba(67, 53, 32, .055); }
+.sfr-help { color: var(--sfr-ink-2); font-size: 13px; }
+.sfr-inline-actions { display: flex; flex-wrap: wrap; gap: 7px; margin: 8px 0 12px; }
+.sfr-inline-actions .sfr-button { min-height: 40px; padding: 7px 11px; font-size: 13px; }
+
+.sfr-chapter { min-width: 0; margin: 14px 0; padding: 10px 14px 13px; border: 1px solid var(--sfr-line); border-radius: 11px; background: #fffcf6; }
+.sfr-chapter-legend { display: flex; align-items: center; gap: 8px; max-width: 100%; padding: 0 6px; color: var(--sfr-ink); font-weight: 700; }
+.sfr-root input[type="checkbox"] { flex: 0 0 auto; width: 19px; height: 19px; margin: 0; accent-color: var(--sfr-green); cursor: pointer; }
+.sfr-point-picker { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 7px; }
+.sfr-check-row { display: flex; align-items: center; gap: 9px; min-height: 44px; padding: 8px 10px; background: #fff; border: 1px solid #ebe4d8; border-radius: 8px; cursor: pointer; }
+.sfr-check-row:hover { border-color: #b8cdbd; }
+.sfr-check-row span { min-width: 0; flex: 1; overflow-wrap: anywhere; }
+.sfr-selection-count { color: var(--sfr-green-dark); font-weight: 700; }
+.sfr-panel-footer { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; margin-top: 20px; padding-top: 16px; border-top: 1px solid #ece5d8; }
+
+.sfr-intent-chapter { margin: 16px 0; overflow: hidden; border: 1px solid var(--sfr-line); border-radius: 11px; }
+.sfr-chapter-heading { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 4px 12px; padding: 12px 14px; background: #f5f0e6; border-bottom: 1px solid var(--sfr-line); }
+.sfr-chapter-heading h3 { margin: 0; }
+.sfr-chapter-heading .sfr-inline-actions { margin: 0; }
+.sfr-setting-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 14px; background: #fffefa; border-bottom: 1px solid #eee8dc; }
+.sfr-setting-row:last-child { border-bottom: 0; }
+.sfr-point-name { display: flex; min-width: 0; flex: 1; flex-direction: column; }
+.sfr-point-name strong,
+.sfr-point-name small { overflow-wrap: anywhere; }
+.sfr-choice-group { display: flex; flex: 0 0 auto; gap: 4px; padding: 3px; background: #f0ece4; border-radius: 9px; }
+.sfr-choice { min-height: 38px; padding: 6px 12px; background: transparent; border-color: transparent; box-shadow: none; font-size: 13px; }
+.sfr-choice.is-selected { background: #fff; border-color: var(--sfr-line); box-shadow: 0 1px 5px rgba(50, 45, 35, .08); font-weight: 700; }
+.sfr-choice-must_include.is-selected { color: var(--sfr-green-dark); background: var(--sfr-green-soft); border-color: #b7d2c0; }
+.sfr-choice-exclude.is-selected { color: var(--sfr-red); background: var(--sfr-red-soft); border-color: #e4bdb4; }
+
+.sfr-context-config { display: grid; grid-template-columns: minmax(0, .8fr) minmax(0, 1.2fr); gap: 12px; margin-top: 20px; padding: 16px; background: #f8f4eb; border: 1px solid var(--sfr-line); border-radius: 11px; }
+.sfr-context-config h3,
+.sfr-context-config > p,
+.sfr-apply-saved { grid-column: 1 / -1; }
+.sfr-context-config h3 { margin-bottom: 0; }
+.sfr-field { display: flex; min-width: 0; flex-direction: column; gap: 6px; color: var(--sfr-ink-2); font-size: 13px; font-weight: 650; }
+.sfr-field input,
+.sfr-field select { width: 100%; min-height: 44px; padding: 9px 11px; color: var(--sfr-ink); background: #fff; border: 1px solid #cfc5b3; border-radius: 8px; }
+.sfr-apply-saved { display: flex; align-items: flex-start; gap: 10px; min-height: 44px; padding: 10px 12px; color: var(--sfr-green-dark); background: var(--sfr-green-soft); border: 1px solid #c4d9ca; border-radius: 9px; cursor: pointer; font-weight: 700; }
+.sfr-save-note { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; margin-top: 12px; }
+.sfr-save-note .sfr-state { flex: 1 0 100%; margin: 0; }
+.sfr-save-note small { max-width: 420px; }
+
+.sfr-intent-manager { margin-top: 20px; padding-top: 18px; border-top: 1px solid var(--sfr-line); }
+.sfr-intent-list { display: grid; gap: 8px; }
+.sfr-intent-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px; background: #fffcf7; border: 1px solid var(--sfr-line); border-radius: 9px; }
+.sfr-intent-body { min-width: 0; }
+.sfr-intent-body p { margin: 2px 0; color: var(--sfr-ink-2); font-size: 13px; overflow-wrap: anywhere; }
+.sfr-context-badge { display: inline-block; margin-top: 4px; padding: 2px 7px; color: var(--sfr-green-dark); background: var(--sfr-green-soft); border-radius: 5px; font-size: 11px; }
+.sfr-history { margin-top: 10px; padding: 10px 12px; color: var(--sfr-ink-2); background: #f7f3ec; border-radius: 8px; font-size: 12px; }
+.sfr-history summary { min-height: 30px; cursor: pointer; font-weight: 700; }
+.sfr-history p { margin: 8px 0 0; overflow-wrap: anywhere; }
+
+.sfr-request-summary { padding: 10px 12px; color: var(--sfr-ink-2); background: #f5f1e8; border-radius: 8px; font-size: 13px; }
+.sfr-log-meta { display: flex; flex-wrap: wrap; gap: 8px 16px; margin: 12px 0; color: var(--sfr-ink-2); font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 12px; }
+.sfr-preview-section { margin-top: 18px; }
+.sfr-prompt-list { margin: 0; padding: 12px 12px 12px 32px; color: #76521d; background: var(--sfr-amber-soft); border: 1px solid #ead3a5; border-radius: 9px; }
+.sfr-prompt-list li { margin: 5px 0; overflow-wrap: anywhere; }
+.sfr-result-card { margin: 10px 0; padding: 16px; background: #fffefa; border: 1px solid var(--sfr-line); border-radius: 11px; box-shadow: 0 2px 10px rgba(67, 53, 32, .04); }
+.sfr-result-card.is-deferred { background: #fffaf0; border-style: dashed; }
+.sfr-result-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; }
+.sfr-result-head h3 { display: inline; margin: 0 0 0 7px; }
+.sfr-result-head small { display: block; margin-top: 5px; overflow-wrap: anywhere; }
+.sfr-priority { display: inline-block; padding: 2px 7px; color: #fff; background: var(--sfr-green); border-radius: 5px; font-size: 11px; font-weight: 700; vertical-align: 2px; }
+.sfr-badges { display: flex; flex-wrap: wrap; gap: 5px; }
+.sfr-badge { padding: 3px 8px; border-radius: 999px; font-size: 11px; white-space: nowrap; }
+.sfr-badge.is-must { color: var(--sfr-green-dark); background: var(--sfr-green-soft); }
+.sfr-badge.is-wait { color: #76521d; background: #f5e4bb; }
+.sfr-scores { display: flex; flex-wrap: wrap; gap: 8px 18px; margin: 12px 0; padding: 8px 10px; color: var(--sfr-ink-2); background: #f5f2eb; border-radius: 7px; font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 12px; }
+.sfr-reasons { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 9px; }
+.sfr-reason { min-width: 0; padding: 12px; background: #faf7f0; border: 1px solid #ebe3d6; border-radius: 8px; }
+.sfr-reason h4 { color: var(--sfr-green-dark); overflow-wrap: anywhere; }
+.sfr-reason p,
+.sfr-reason ul { margin: 0; color: var(--sfr-ink-2); font-size: 13px; overflow-wrap: anywhere; }
+.sfr-reason ul { padding-left: 18px; }
+.sfr-key-values { display: grid; grid-template-columns: minmax(70px, .85fr) minmax(0, 1.15fr); gap: 4px 8px; margin: 0; font-size: 12px; }
+.sfr-key-values dt { color: var(--sfr-ink-2); overflow-wrap: anywhere; }
+.sfr-key-values dd { margin: 0; color: var(--sfr-ink); overflow-wrap: anywhere; word-break: break-word; }
+.sfr-excluded-row { margin: 8px 0; padding: 11px 13px; color: #75443c; background: var(--sfr-red-soft); border-left: 3px solid #c98679; border-radius: 7px; }
+.sfr-excluded-row p { margin: 3px 0 0; font-size: 13px; }
+.sfr-footer { padding: 18px 6px 2px; color: var(--sfr-ink-2); text-align: center; font-size: 12px; }
+
+@media (max-width: 720px) {
+  .sfr-root { padding: 12px; border-radius: 12px; }
+  .sfr-hero,
+  .sfr-panel { padding: 16px; }
+  .sfr-title-row { flex-direction: column; gap: 10px; }
+  .sfr-point-picker,
+  .sfr-reasons,
+  .sfr-context-config { grid-template-columns: 1fr; }
+  .sfr-context-config h3,
+  .sfr-context-config > p,
+  .sfr-apply-saved { grid-column: auto; }
+  .sfr-setting-row { align-items: stretch; flex-direction: column; }
+  .sfr-choice-group { align-self: flex-start; }
+  .sfr-choice { flex: 1; }
+  .sfr-steps { gap: 5px; }
+  .sfr-step { padding: 7px 5px; font-size: 12px; }
+}
+
+@media (max-width: 430px) {
+  .sfr-toolbar,
+  .sfr-toolbar .sfr-button,
+  .sfr-panel-footer .sfr-button { width: 100%; }
+  .sfr-point-picker { grid-template-columns: 1fr; }
+  .sfr-choice-group { width: 100%; }
+  .sfr-intent-row { align-items: stretch; flex-direction: column; }
+  .sfr-intent-row .sfr-button { align-self: flex-end; }
+  .sfr-key-values { grid-template-columns: 1fr; }
+  .sfr-key-values dd { margin-bottom: 6px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sfr-root * { scroll-behavior: auto !important; transition: none !important; animation: none !important; }
+}
+
+@media (prefers-color-scheme: dark) {
+  .sfr-root {
+    --sfr-ink: #e9ece6;
+    --sfr-ink-2: #b0b9b0;
+    --sfr-paper: #202722;
+    --sfr-paper-deep: #34352d;
+    --sfr-card: #293029;
+    --sfr-line: #4b5147;
+    --sfr-green: #5c997b;
+    --sfr-green-dark: #b8ddc8;
+    --sfr-green-soft: #334a3c;
+    --sfr-amber-soft: #4a3d29;
+    --sfr-red: #e2a092;
+    --sfr-red-soft: #49332f;
+    color-scheme: dark;
+    background-image: radial-gradient(rgba(235, 225, 198, .025) .7px, transparent .7px);
+  }
+  .sfr-hero { background: linear-gradient(145deg, #2c332c, #34362e); border-color: var(--sfr-line); }
+  .sfr-primary,
+  .sfr-step.is-active,
+  .sfr-priority { color: #10251b; }
+  .sfr-primary:hover:not(:disabled),
+  .sfr-step.is-active:hover:not(:disabled) { color: #10251b; background: #82b99b; }
+  .sfr-button:hover:not(:disabled) { background: #333b33; }
+  .sfr-secondary,
+  .sfr-check-row,
+  .sfr-chapter,
+  .sfr-setting-row,
+  .sfr-result-card,
+  .sfr-intent-row { background: #2b322b; }
+  .sfr-chapter-heading,
+  .sfr-scores,
+  .sfr-choice-group,
+  .sfr-request-summary,
+  .sfr-history { background: #353b34; }
+  .sfr-choice.is-selected { background: #41483f; }
+  .sfr-choice-must_include.is-selected { background: var(--sfr-green-soft); }
+  .sfr-choice-exclude.is-selected { background: var(--sfr-red-soft); }
+  .sfr-field input,
+  .sfr-field select { background: #202720; }
+  .sfr-reason,
+  .sfr-context-config { background: #30362f; }
+  .sfr-state-error { color: #efb4a8; }
+  .sfr-state-error .sfr-state-title { color: #efb4a8; }
+  .sfr-state-warning,
+  .sfr-prompt-list { color: #e4c78c; }
+  .sfr-state-warning .sfr-state-title { color: #e4c78c; }
+  .sfr-excluded-row { color: #efb4a8; }
+  .sfr-mode.is-mock { color: #f0d396; background: #4a3d29; border-color: #6d5837; }
+}

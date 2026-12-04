@@ -148,6 +148,40 @@
     }
   };
 
+  /* S6 B7/UC6：复习与图谱专用请求器。
+     与 req() 不同：显式检查 HTTP 状态与非 JSON 响应，失败一律返回
+     {error:true, degraded:true, reason, message}，绝不 reject、绝不把错误伪装成数据。 */
+  function reviewReq(path, method, body, timeoutMs){
+    var fallback = function(err){
+      return { error:true, degraded:true, reason:"NETWORK",
+               message:(err && err.message) ? String(err.message) : "请求失败或超时" };
+    };
+    return withTimeout(fetch(BASE + path, {
+      method: method || "GET",
+      headers: body ? { "Content-Type": "application/json" } : undefined,
+      body: body ? JSON.stringify(body) : undefined
+    }).then(function(r){
+      return r.text().then(function(text){
+        var data = null;
+        try { data = text ? JSON.parse(text) : null; } catch(e){
+          return { error:true, degraded:true, reason:"BAD_JSON",
+                   message:"后端返回了非 JSON 内容（HTTP " + r.status + "）", status:r.status };
+        }
+        if(!r.ok){
+          return { error:true, degraded:true,
+                   reason:(data && data.reason) || "HTTP_" + r.status,
+                   message:(data && (data.message || data.error)) || ("HTTP " + r.status),
+                   status:r.status, data:data };
+        }
+        if(data && data.error){
+          return { error:true, degraded:true, reason:data.reason || "BACKEND",
+                   message:data.message || "后端返回错误", data:data };
+        }
+        return data;
+      });
+    }), timeoutMs || 6000, fallback);
+  }
+
   /* 附加：真实静态方法（前端可选调用，不覆盖 5 个契约） */
   var RealExtras = {
     planTemplate: function(){
@@ -161,6 +195,42 @@
     autoCapture: function(payload){
       if (!REAL) return Promise.resolve(null);
       return req("/mastery_records/auto_capture", "POST", payload || {}, 3000, function(){ return null; });
+    },
+    /* ---- S6 B7：期末复习（知识点优先级预览，不是题干） ---- */
+    knowledgePoints: function(course){
+      if (!REAL) return Promise.resolve(null);
+      return reviewReq("/knowledge_points?course=" + encodeURIComponent(course || ""), "GET", null, 5000)
+        .then(function(data){
+          if (data && data.error) return data;
+          /* 后端直接返回数组；统一规范为 {items} 供复习页消费 */
+          var items = Array.isArray(data) ? data : (data && Array.isArray(data.items) ? data.items : []);
+          return { items: items, degraded: false };
+        });
+    },
+    reviewQuiz: function(payload){
+      if (!REAL) return Promise.resolve(null);
+      return reviewReq("/review/quiz", "POST", payload || {}, 8000);
+    },
+    reviewIntents: function(opts){
+      if (!REAL) return Promise.resolve(null);
+      opts = opts || {};
+      var qs = "course=" + encodeURIComponent(opts.course || "");
+      if (opts.context_id) qs += "&context_id=" + encodeURIComponent(opts.context_id);
+      if (opts.include_revoked) qs += "&include_revoked=1";
+      return reviewReq("/review/intents?" + qs, "GET", null, 5000);
+    },
+    saveReviewIntent: function(payload){
+      if (!REAL) return Promise.resolve(null);
+      return reviewReq("/review/intents", "POST", payload || {}, 5000);
+    },
+    revokeReviewIntent: function(id){
+      if (!REAL) return Promise.resolve(null);
+      return reviewReq("/review/intents/revoke", "POST", { id: id }, 5000);
+    },
+    /* ---- UC6：单课只读知识图谱 JSON 导出 ---- */
+    graphExport: function(course){
+      if (!REAL) return Promise.resolve(null);
+      return reviewReq("/knowledge_graph/export?course=" + encodeURIComponent(course || ""), "GET", null, 6000);
     }
   };
 

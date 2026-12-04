@@ -174,11 +174,22 @@
 | GET | `/knowledge_point_relations` | `course`（可选，只返回 src 属该课的边） | `{relations:[{src_kp_id,dst_kp_id,edge_type,course_id,weight,source}], count}` |
 | POST | `/knowledge_point_relations` | `{src_kp_id, dst_kp_id, edge_type, weight?, source?, course_id?}` | `{src_kp_id,dst_kp_id,edge_type,created,ok}`（201 新建／200 重复忽略；非法 edge_type/缺字段 400） |
 | GET | `/review/ranking` | `course`（可选）, `must_include`/`exclude`（逗号或重复参数） | B3 三层权重排序：`{items,excluded,prompts,scope,factor_weights,count}`，每项含 reason 四字段 |
-| POST | `/review/quiz` | `{course?, must_include?, exclude?, scope?, use_saved_intents?}`（scope=task/cycle） | 同上 + `log_id` + `degraded:false`；用户意愿 > 表现修正/门控 > 原五因子；每次写可解释日志（2026-12-04 B3/B4 加） |
+| POST | `/review/quiz` | `{course?, must_include?, exclude?, scope?, context_id?, task_id?, cycle_id?, use_saved_intents?}`（scope=task/cycle；`context_id` 可直传，按 scope 推导 task_id/cycle_id；`use_saved_intents=true` 时必须有 context，否则 400 `missing_context`） | 同上 + `log_id` + `task_id`/`cycle_id`/`consumed_task_intents` + `degraded:false`；用户意愿 > 表现修正/门控 > 原五因子；每次写可解释日志；task 意愿出题后消费（2026-12-04 B3/B4 加，同日补 context_id 生命周期） |
 | GET | `/review/logs` | `course`（可选）, `limit`（默认 50） | `{logs:[{id,course,scope,must_include,exclude,prompt_details,item_count,payload,created_at}], count}`（B4 可解释日志） |
-| POST | `/review/intents` | `{kp_id, kind(must_include/exclude), scope(task/cycle), course?, reason?}` | `{id,kp_id,kind,scope,ok}`（201；非法 400；撤销后再加重新激活） |
-| GET | `/review/intents` | `course?`, `scope?`, `include_revoked?` | `{intents:[…], count}`（默认不含已撤销） |
+| POST | `/review/intents` | `{kp_id, kind(must_include/exclude，兼容别名 must), scope(task/cycle), context_id(或 task_id/cycle_id，必填), course?, reason?}` | `{id,kp_id,kind,scope,ok}`（201；缺字段/非法 400；未知 kp 404；course 与 kp 不符 400 `course_mismatch`；撤销后再加重新激活） |
+| GET | `/review/intents` | `course?`, `scope?`, `include_revoked?`, `context_id?` | `{intents:[…], count}`（默认不含已撤销；context_id 过滤生命周期） |
 | POST | `/review/intents/revoke` | `{id}` | `{id,revoked:true,ok}`（200；无此活跃意愿 404） |
+| GET | `/knowledge_graph/export` | `course`（必填，单课） | UC6 只读图谱 JSON：节点/边来自 `knowledge_point_relation`；**无写接口、不做图算法、不跨课程**（2026-12-04 `backend/graph.py`） |
+| GET | `/scheduler/status` | — | `{active_engine, config, version:"FSRS-5", formula_source, parameter_source, engines:["legacy","fsrs"], degraded:false}`（B6；默认 legacy） |
+| GET | `/scheduler/due` | `engine?`(legacy/fsrs，缺省=active), `limit?`(默认 100) | `{cards:[…], active_engine, count}` 到期队列**只读** |
+| GET | `/scheduler/card` | `card_id`(必填), `engine?` | 单卡状态 `{card_id, algorithm, state, due_at, …}`；缺 card_id 400 |
+| GET | `/scheduler/shadow` ／ `/scheduler/history` ／ `/scheduler/config_history` | `card_id?`, `limit?` | 双轨对照日志／复习事件留痕／引擎配置变更历史（`{logs|events|configs, count}`） |
+| POST | `/scheduler/register` | `{card_id, due_at?}` | 201 `{ok, …}`；**双时间线建卡**（legacy+fsrs 各一张） |
+| POST | `/scheduler/review` | `{card_id, rating(Again/Hard/Good/Easy=1/2/3/4，「遗忘/忘记」→Again), reviewed_at?, event_id?}` | `{legacy, fsrs, selected, event_id, duplicate}`；event_id 幂等：同载荷重放 `duplicate:true`，异载荷/时间倒退 400 |
+| POST | `/scheduler/preview` | `{card?, rating, reviewed_at?}` | 双引擎预览 `{legacy, fsrs, read_only:true}`，**不写库** |
+| POST | `/scheduler/engine` | `{engine(legacy/fsrs), reason?}` | `{active_engine, changed}`；只追加配置历史，**不改复习历史**，可一键回滚 legacy；非法 engine 400 |
+
+> **调度路由兼容别名（2026-12-04）**：B6 并行开发产生两套等价入口，均调用同一 `scheduler.py`、均有集成测试（`test_scheduler_api.py` 21 用例 + `test_scheduler_http.py` 10 用例）。**规范命名空间＝`/scheduler/*`**（含 status 版本/来源信息与 preview 纯预览）；兼容别名＝`/review/{register,rate,due,card,mode,config,shadow,history,config/history}`（register↔register、rate↔review、mode↔engine、config↔status 的 config 部分；别名响应形状略异，见各自测试）。新接入一律用 `/scheduler/*`；别名保留不删（additive 约定），后续如需收敛须队长批准并同步改测试。
 
 ### 5.2 检索返回形状（v1 已实现 / v2 待加两字段）
 

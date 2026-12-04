@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>StudyFlow 智学伴侣 · S4–S5 合规原型（第一阶段结构）</title>
 <link rel="stylesheet" href="css/app.css">
+<link rel="stylesheet" href="css/review.css">
 </head>
 <body>
 <div class="stage">
@@ -68,6 +69,9 @@
             <div class="home-tasks" id="homeTasks"><div class="empty">加载中…</div></div>
             <button class="home-review" id="homeReviewBtn" type="button">
               <span>▤ 待复习</span><b id="homeReviewCount">0 条错题</b><i>›</i>
+            </button>
+            <button class="home-review" id="homeFinalReviewBtn" type="button">
+              <span>✓ 期末复习</span><b>选范围 · 设意愿 · 看解释</b><i>›</i>
             </button>
             <div class="s-sub">快捷操作</div>
             <div class="home-quick">
@@ -152,9 +156,14 @@
 
           <section class="screen" id="s-plan">
             <div class="s-head"><h2>学习计划</h2><span class="chip">静态模板 / 评估态</span></div>
-            <p class="s-note">静态模板，不动态调整；每日固定顺序：到期复习 → 一个 25 分钟最小动作（5 分钟微讲解 + 3 道验证题）→ 卡住触发懂停。流程结构借鉴公开学习方法（外部公开资料·待核实）。不启用出题权重引擎（待商量草案·数值勿改）。</p>
+            <p class="s-note">静态模板，不动态调整；每日固定顺序：到期复习 → 一个 25 分钟最小动作（5 分钟微讲解 + 3 道验证题）→ 卡住触发懂停。期末出题权重只在独立复习页生效，不修改本计划，也不改变遗忘算法。</p>
             <div class="plan-meta" id="planMeta"></div>
             <div class="plan-weeks" id="planWeeks"></div>
+          </section>
+
+          <section class="screen" id="s-review">
+            <div class="s-head"><h2>期末复习</h2><span class="chip">解释优先 · 人工确认</span></div>
+            <div id="reviewRoot"><div class="empty">复习模块加载中…</div></div>
           </section>
 
           <section class="screen" id="s-stats">
@@ -232,6 +241,7 @@
 </div>
 <script src="js/data.js"></script>
 <script src="js/adapters.js"></script>
+<script src="js/review.js"></script>
 <script>
 /* C03 模式装载器：默认 / ?mock=1 使用 adapters.js 的 Mock；
    ?mock=0 / ?mock=real 在 adapters.js 之后注入 adapters.real.js 覆盖同名全局。

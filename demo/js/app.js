@@ -62,11 +62,11 @@ var degradations = [];
 /* ---------- 第一阶段：一级 / 二级导航映射（与 Android StudyFlowApp 对齐） ----------
    首页=学习流；学习=采集/笔记/计划；资料=知识库/错题本/拍照；统计=真实派生；我的=接续/设置。
    旧 stage 名全部保留，一键演示 / 闭环高亮 / 深链调用点不受影响。 */
-var TOP_OF = { home:"home", capture:"learn", note:"learn", plan:"learn",
+var TOP_OF = { home:"home", capture:"learn", note:"learn", plan:"learn", review:"learn",
   knowledge:"materials", wrongbook:"materials", photo:"materials",
   stats:"stats", handoff:"profile", settings:"profile" };
 var SUBS = {
-  learn: [["capture","采集"],["note","笔记"],["plan","计划"]],
+  learn: [["capture","采集"],["note","笔记"],["plan","计划"],["review","期末复习"]],
   materials: [["knowledge","知识库"],["wrongbook","错题本"],["photo","拍照"]],
   profile: [["handoff","接续"],["settings","设置"]]
 };
@@ -129,7 +129,7 @@ function setStage(stage){
   var top = TOP_OF[stage] || "home";
   state.topTab = top;
   var map = { capture:"采集", note:"理解", knowledge:"积累 / 复用", handoff:"反馈 / 接续",
-              wrongbook:"错题本", photo:"拍照联想", plan:"学习计划",
+              wrongbook:"错题本", photo:"拍照联想", plan:"学习计划", review:"期末复习",
               home:"首页", stats:"统计", settings:"设置" };
   var liMap = { capture:"capture", note:"note", knowledge:"knowledge", handoff:"handoff" };
   $$("#loopList li").forEach(function(li){
@@ -142,6 +142,7 @@ function setStage(stage){
   if(stage === "home") renderHome();
   if(stage === "stats") renderStats();
   if(stage === "settings") renderSettings();
+  if(stage === "review") renderReview();
   if(ps) ps.scrollTop = scrollMem[stage] || 0; /* 切回时恢复滚动位置 */
 }
 function renderSubbar(top, stage){
@@ -603,6 +604,7 @@ function switchScene(){
   renderStream(); renderNote(); renderKB(); renderHandoff();
   renderWrongBook(); renderPrivate();
   renderHome(); renderStats();
+  if(reviewMounted && window.StudyFlowReviewPage) window.StudyFlowReviewPage.refresh();
   $("#kbInput").value = ""; $("#kbQuestion").textContent = "";
   log("切换场景 → " + scene().label + "（异质材料样本；doc_id=" + scene().docId
       + "；错题本/私有集按场景隔离，不串料）");
@@ -862,6 +864,41 @@ function initPlan(){
   }).catch(function(err){ log("学习计划加载失败：" + (err && err.message ? err.message : "未知错误")); });
 }
 
+/* ---------- S6 B7：期末复习页（独立模块 review.js，懒挂载） ----------
+   真实模式走 StudyFlowReal 的 review/graph 适配器；Mock 模式用场景样本并明确标注。
+   出题权重只在本页生效，不修改静态学习计划，也不改变遗忘调度。 */
+var reviewMounted = false;
+function renderReview(){
+  var root = $("#reviewRoot");
+  if(!root) return;
+  if(!window.StudyFlowReviewPage){
+    root.innerHTML = '<div class="empty">复习模块未加载（js/review.js 缺失）。'
+      + '请刷新页面；其余功能不受影响。</div>';
+    markDegraded("期末复习", { degraded:true, reason:"REVIEW_MODULE_MISSING" });
+    return;
+  }
+  if(reviewMounted) return; /* 已挂载：切场景时由 switchScene 调 refresh() */
+  try{
+    window.StudyFlowReviewPage.mount(root, {
+      getScene: scene,
+      getMode: function(){ return MODE === "real" ? "real" : "mock"; },
+      api: window.StudyFlowReal || null,
+      toast: function(msg){ toast(String(msg)); },
+      log: function(evt, extra){
+        log("[review] " + evt + (extra ? " " + JSON.stringify(extra) : ""));
+      },
+      degraded: function(reason, area){
+        markDegraded(area || "期末复习", { degraded:true, reason:reason });
+      }
+    });
+    reviewMounted = true;
+  }catch(err){
+    root.innerHTML = '<div class="empty">复习页初始化失败：'
+      + esc(err && err.message ? err.message : "未知错误") + '</div>';
+    markDegraded("期末复习", { degraded:true, reason:"REVIEW_MOUNT_FAILED" });
+  }
+}
+
 /* ---------- 绑定 ---------- */
 function bind(){
   /* 一级 Tab：切到该 Tab 的第一个二级页（home/stats 无二级） */
@@ -875,6 +912,8 @@ function bind(){
   /* 首页：继续学习 / 待复习 / 快捷操作 */
   $("#hcBtn").addEventListener("click", function(){ setStage(state.note ? "note" : "capture"); });
   $("#homeReviewBtn").addEventListener("click", function(){ setStage("wrongbook"); });
+  var hfr = $("#homeFinalReviewBtn");
+  if(hfr) hfr.addEventListener("click", function(){ setStage("review"); });
   $$("#s-home .hq").forEach(function(b){
     b.addEventListener("click", function(){ setStage(b.getAttribute("data-go")); });
   });
