@@ -38,6 +38,7 @@ from urllib.parse import parse_qs, urlparse
 
 import rag
 import scoring
+import scheduler
 import store
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -442,6 +443,63 @@ class Handler(BaseHTTPRequestHandler):
                     }[p]()
                 self._send(200, items)
                 return
+            if p == "/review/due":
+                engine = (q.get("engine") or [None])[0]
+                now = (q.get("now") or [None])[0]
+                try:
+                    limit = int((q.get("limit") or ["100"])[0])
+                except (TypeError, ValueError):
+                    limit = 100
+                try:
+                    cards = scheduler.list_due_cards(now=now, engine=engine, limit=limit)
+                except ValueError as e:
+                    self._error(400, "bad_request", str(e), "REQUEST")
+                    return
+                self._send(200, {"cards": cards, "count": len(cards),
+                                 "active_engine": scheduler.get_active_engine()})
+                return
+            if p == "/review/card":
+                card_id = (q.get("card_id") or [""])[0]
+                engine = (q.get("engine") or [None])[0]
+                if not card_id:
+                    self._error(400, "missing_card", "card_id is required", "REQUEST")
+                    return
+                try:
+                    state = scheduler.get_card_state(card_id, engine=engine)
+                except ValueError as e:
+                    self._error(400, "bad_request", str(e), "REQUEST")
+                    return
+                self._send(200, state)
+                return
+            if p == "/review/shadow":
+                card_id = (q.get("card_id") or [None])[0]
+                try:
+                    limit = int((q.get("limit") or ["100"])[0])
+                except (TypeError, ValueError):
+                    limit = 100
+                logs = scheduler.list_shadow_logs(card_id, limit=limit)
+                self._send(200, {"logs": logs, "count": len(logs)})
+                return
+            if p == "/review/config":
+                self._send(200, scheduler.get_config())
+                return
+            if p == "/review/history":
+                card_id = (q.get("card_id") or [None])[0]
+                try:
+                    limit = int((q.get("limit") or ["100"])[0])
+                except (TypeError, ValueError):
+                    limit = 100
+                events = scheduler.list_review_history(card_id, limit=limit)
+                self._send(200, {"events": events, "count": len(events)})
+                return
+            if p == "/review/config/history":
+                try:
+                    limit = int((q.get("limit") or ["100"])[0])
+                except (TypeError, ValueError):
+                    limit = 100
+                hist = scheduler.list_config_history(limit=limit)
+                self._send(200, {"history": hist, "count": len(hist)})
+                return
             self._error(404, "not_found", f"no route {u.path}", "ROUTE")
 
         self._safe(run)
@@ -609,6 +667,45 @@ class Handler(BaseHTTPRequestHandler):
                 )
                 rec = store.get_mastery_record(rid)
                 self._send(201, {**rec, "revoked": bool(rec.get("revoked")), "degraded": False})
+                return
+            if p == "/review/register":
+                card_id = data.get("card_id")
+                if not card_id:
+                    self._error(400, "missing_card", "card_id is required", "REQUEST")
+                    return
+                try:
+                    state = scheduler.register_card(card_id, due_at=data.get("due_at"))
+                except ValueError as e:
+                    self._error(400, "bad_request", str(e), "REQUEST")
+                    return
+                self._send(201, {**state, "degraded": False})
+                return
+            if p == "/review/rate":
+                card_id = data.get("card_id")
+                rating = data.get("rating")
+                if not card_id or rating is None:
+                    self._error(400, "missing_fields", "card_id and rating are required", "REQUEST")
+                    return
+                try:
+                    shadow = scheduler.record_review(
+                        card_id, rating, reviewed_at=data.get("reviewed_at"),
+                        event_id=data.get("event_id"))
+                except ValueError as e:
+                    self._error(400, "bad_review", str(e), "REQUEST")
+                    return
+                self._send(200, {**shadow, "degraded": False})
+                return
+            if p == "/review/mode":
+                engine = data.get("engine")
+                if not engine:
+                    self._error(400, "missing_engine", "engine is required", "REQUEST")
+                    return
+                try:
+                    res = scheduler.set_active_engine(engine, reason=data.get("reason", ""))
+                except ValueError as e:
+                    self._error(400, "bad_engine", str(e), "REQUEST")
+                    return
+                self._send(200, {**res, "degraded": False})
                 return
             self._error(404, "not_found", f"no route {u.path}", "ROUTE")
 
