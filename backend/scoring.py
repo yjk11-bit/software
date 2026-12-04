@@ -146,15 +146,22 @@ def _perf_multiplier(perf: float) -> float:
 # ---- 主引擎 ----------------------------------------------------------------
 
 def rank_knowledge_points(course: str | None = None, must_include=(), exclude=(),
-                          scope: str = "task", now: datetime | None = None) -> dict:
-    """三层混合出题排序。返回 {items, excluded, prompts, scope, factor_weights, count}。
+                          scope: str = "task", now: datetime | None = None,
+                          saved_intents: dict | None = None) -> dict:
+    """三层混合出题排序。返回 {items, excluded, prompts, prompt_details, scope, factor_weights, count}。
 
     items 每项含 kp 基本信息 + base_score + adjusted_score + reason 四字段 + 修正数值明细。
     必出项强制排前（即便低权重），其余按 adjusted_score 降序。提示只提示不阻拦。
+    saved_intents（B4/UC8）：持久化意愿 {must_include,exclude}，与本次请求合并；
+    冲突时本次排除优先于持久必出（意愿为准、最近显式操作优先）。
     """
     now = now or datetime.now()
     must = {x for x in (must_include or ()) if x}
     excl = {x for x in (exclude or ()) if x}
+    if saved_intents:
+        must |= {x for x in saved_intents.get("must_include", ()) if x}
+        excl |= {x for x in saved_intents.get("exclude", ()) if x}
+        must -= excl  # 排除优先：本次/持久排除胜过持久必出
 
     kps = store.list_knowledge_points(course)
     by_id = {kp["id"]: kp for kp in kps}
@@ -219,6 +226,12 @@ def rank_knowledge_points(course: str | None = None, must_include=(), exclude=()
 
     # 第一层·用户意愿覆盖
     items, excluded, prompts = [], [], []
+    prompt_details: list[dict] = []  # B4：结构化提示，进可解释日志
+
+    def add_prompt(ptype: str, kp_id: str, msg: str) -> None:
+        prompts.append(msg)
+        prompt_details.append({"type": ptype, "kp_id": kp_id, "message": msg})
+
     for kid, d in info.items():
         kp = d["kp"]
         if kid in excl:
@@ -227,19 +240,21 @@ def rank_knowledge_points(course: str | None = None, must_include=(), exclude=()
                 "user_override_reason": "本次已排除（你指定）",
             })
             if d["base"] >= HIGH_FREQ_THRESHOLD:
-                prompts.append(f"排除高频难点「{name(kid)}」可能影响串通表现（提示不阻拦）")
+                add_prompt("exclude_high_freq", kid,
+                           f"排除高频难点「{name(kid)}」可能影响串通表现（提示不阻拦）")
             continue  # 排除不连带前置：前置仍按权重参与
         override = ""
         is_must = kid in must
         if is_must:
             override = "因你指定必出而出现"
             if d["adjusted"] < LOW_WEIGHT_THRESHOLD:
-                prompts.append(f"「{name(kid)}」权重较低，确认必出？（提示不阻拦）")
+                add_prompt("must_low_weight", kid,
+                           f"「{name(kid)}」权重较低，确认必出？（提示不阻拦）")
             for pre in prereq_of.get(kid, []):
                 pd = info.get(pre)
                 if pd and pd["weak"] and pre not in excl and pre not in must:
-                    prompts.append(
-                        f"前置「{name(pre)}」较弱，是否一并加入必出？（由你确认，不自动强制）")
+                    add_prompt("prereq_weak", pre,
+                               f"前置「{name(pre)}」较弱，是否一并加入必出？（由你确认，不自动强制）")
         items.append({
             "kp_id": kid, "name": kp.get("name", kid),
             "course": kp.get("course", ""), "chapter": kp.get("chapter", ""),
@@ -259,6 +274,7 @@ def rank_knowledge_points(course: str | None = None, must_include=(), exclude=()
     items.sort(key=lambda x: (not x["must_include"], -x["adjusted_score"], x["kp_id"]))
     return {
         "items": items, "excluded": excluded, "prompts": prompts,
+        "prompt_details": prompt_details,
         "scope": scope if scope in ("task", "cycle") else "task",
         "factor_weights": dict(FACTOR_WEIGHTS), "count": len(items),
     }

@@ -174,7 +174,11 @@
 | GET | `/knowledge_point_relations` | `course`（可选，只返回 src 属该课的边） | `{relations:[{src_kp_id,dst_kp_id,edge_type,course_id,weight,source}], count}` |
 | POST | `/knowledge_point_relations` | `{src_kp_id, dst_kp_id, edge_type, weight?, source?, course_id?}` | `{src_kp_id,dst_kp_id,edge_type,created,ok}`（201 新建／200 重复忽略；非法 edge_type/缺字段 400） |
 | GET | `/review/ranking` | `course`（可选）, `must_include`/`exclude`（逗号或重复参数） | B3 三层权重排序：`{items,excluded,prompts,scope,factor_weights,count}`，每项含 reason 四字段 |
-| POST | `/review/quiz` | `{course?, must_include?, exclude?, scope?}`（scope=task/cycle） | 同上 + `degraded:false`；用户意愿 > 表现修正/门控 > 原五因子（2026-12-04 B3 加） |
+| POST | `/review/quiz` | `{course?, must_include?, exclude?, scope?, use_saved_intents?}`（scope=task/cycle） | 同上 + `log_id` + `degraded:false`；用户意愿 > 表现修正/门控 > 原五因子；每次写可解释日志（2026-12-04 B3/B4 加） |
+| GET | `/review/logs` | `course`（可选）, `limit`（默认 50） | `{logs:[{id,course,scope,must_include,exclude,prompt_details,item_count,payload,created_at}], count}`（B4 可解释日志） |
+| POST | `/review/intents` | `{kp_id, kind(must_include/exclude), scope(task/cycle), course?, reason?}` | `{id,kp_id,kind,scope,ok}`（201；非法 400；撤销后再加重新激活） |
+| GET | `/review/intents` | `course?`, `scope?`, `include_revoked?` | `{intents:[…], count}`（默认不含已撤销） |
+| POST | `/review/intents/revoke` | `{id}` | `{id,revoked:true,ok}`（200；无此活跃意愿 404） |
 
 ### 5.2 检索返回形状（v1 已实现 / v2 待加两字段）
 
@@ -301,14 +305,16 @@ CREATE INDEX IF NOT EXISTS idx_kpr_dst ON knowledge_point_relation(dst_kp_id, ed
 
 ### 10.2 出题意愿字段（决议 9 / ADR-003 意愿层）
 
-出题任务新增意愿覆盖结构（草案，A 定稿）：
+出题任务意愿覆盖结构（✅**已实现 2026-12-04 B4**：`backend/schema.sql` `review_intent` 表 + `store.py` `add_intent`/`list_intents`/`revoke_intent`/`active_intents`；`review_log` 表留痕每次出题决策）：
 
 | 字段 | 类型 | 说明 |
 |---|---|---|
 | `must_include` | JSON array of kp_id | 必出白名单（知识点级） |
 | `exclude` | JSON array of kp_id | 排除黑名单（知识点级） |
 | `scope` | string | `task`（本次一次性，默认）/ `cycle`（复习周期偏好） |
-| `revoked_at` | string/null | 撤销时间戳；非空即失效 |
+| `revoked_at` | string/null | 撤销时间戳；非空即失效（软删除可追溯；撤销后再加重新激活） |
+
+> 持久化唯一约束 `UNIQUE(kp_id, kind, scope)`；`active_intents(course)` 合并未撤销 task+cycle 意愿注入引擎，冲突时**排除优先于持久必出**。可解释日志 `review_log.prompt_details`＝`[{type,kp_id,message}]`，type∈`prereq_weak`/`must_low_weight`/`exclude_high_freq`；`payload` 存 items reason 四字段快照。
 
 ### 10.3 出题 reason 输出结构（每题四字段）
 

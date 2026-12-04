@@ -103,3 +103,31 @@ CREATE TABLE IF NOT EXISTS knowledge_point_relation (
 );
 CREATE INDEX IF NOT EXISTS idx_kpr_src ON knowledge_point_relation(src_kp_id, edge_type);
 CREATE INDEX IF NOT EXISTS idx_kpr_dst ON knowledge_point_relation(dst_kp_id, edge_type);
+
+-- ⑤ 出题可解释日志（B4：每次 /review/quiz 决策留痕；提示文案结构化进日志，可审计可追溯）
+CREATE TABLE IF NOT EXISTS review_log (
+  id             TEXT PRIMARY KEY,
+  course         TEXT DEFAULT '',
+  scope          TEXT DEFAULT 'task',        -- task 一次性 / cycle 周期偏好
+  must_include   TEXT DEFAULT '',            -- 逗号分隔快照
+  exclude        TEXT DEFAULT '',
+  prompt_details TEXT DEFAULT '[]',          -- JSON [{type,kp_id,message}]
+  item_count     INTEGER DEFAULT 0,
+  payload        TEXT DEFAULT '{}',          -- JSON 完整决策（items reason 四字段 + excluded）
+  created_at     TEXT DEFAULT (datetime('now','localtime'))
+);
+CREATE INDEX IF NOT EXISTS idx_review_log_course ON review_log(course, created_at);
+
+-- ⑥ 出题意愿（B4 / UC8：必出/排除持久化，scope task/cycle + revoked_at 撤销，软删除可追溯）
+CREATE TABLE IF NOT EXISTS review_intent (
+  id          TEXT PRIMARY KEY,
+  kp_id       TEXT NOT NULL,
+  kind        TEXT NOT NULL CHECK (kind IN ('must_include','exclude')),
+  course      TEXT DEFAULT '',
+  scope       TEXT DEFAULT 'task' CHECK (scope IN ('task','cycle')),
+  reason      TEXT DEFAULT '',
+  revoked_at  TEXT,                          -- 非空=已撤销
+  created_at  TEXT DEFAULT (datetime('now','localtime')),
+  UNIQUE (kp_id, kind, scope)
+);
+CREATE INDEX IF NOT EXISTS idx_review_intent_active ON review_intent(kind, scope);

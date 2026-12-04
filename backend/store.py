@@ -749,3 +749,115 @@ def auto_capture_wrong(kp_id: str, *, reason: str, qid: str = "", wrong_answer: 
 
 # 兼容旧调用名
 add_mastery_record = add_mastery
+
+
+# ---- B4 出题可解释日志 + 意愿持久化（UC8 scope/撤销）------------------------
+
+def add_review_log(course: str, scope: str, must_include, exclude,
+                   prompt_details, items, excluded=None, **kw) -> str:
+    """每次出题决策留痕：提示文案结构化（prompt_details）+ 完整 reason 快照（payload）。"""
+    lid = kw.pop("id", None) or uuid.uuid4().hex[:12]
+    payload = json.dumps({"items": items or [], "excluded": excluded or []}, ensure_ascii=False)
+    conn = _connect()
+    with WRITE_LOCK:
+        conn.execute(
+            """INSERT INTO review_log
+               (id,course,scope,must_include,exclude,prompt_details,item_count,payload)
+               VALUES (?,?,?,?,?,?,?,?)""",
+            (lid, course or "", scope or "task",
+             ",".join(must_include or []), ",".join(exclude or []),
+             json.dumps(prompt_details or [], ensure_ascii=False),
+             len(items or []), payload),
+        )
+        conn.commit()
+    conn.close()
+    return lid
+
+
+def list_review_logs(course: str | None = None, limit: int = 50) -> list[dict]:
+    conn = _connect()
+    sql = "SELECT * FROM review_log"
+    args: list = []
+    if course:
+        sql += " WHERE course=?"
+        args.append(course)
+    sql += " ORDER BY created_at DESC LIMIT ?"
+    args.append(int(limit))
+    rows = conn.execute(sql, args).fetchall()
+    conn.close()
+    out = []
+    for r in rows:
+        d = dict(r)
+        d["prompt_details"] = json.loads(d.get("prompt_details") or "[]")
+        d["payload"] = json.loads(d.get("payload") or "{}")
+        d["must_include"] = [x for x in (d.get("must_include") or "").split(",") if x]
+        d["exclude"] = [x for x in (d.get("exclude") or "").split(",") if x]
+        out.append(d)
+    return out
+
+
+def add_intent(kp_id: str, kind: str, scope: str = "task",
+               course: str = "", reason: str = "") -> str:
+    """新增/重新激活意愿（同 kp+kind+scope 唯一；撤销后再加清 revoked_at）。非法输入返 ''。"""
+    if kind not in ("must_include", "exclude") or scope not in ("task", "cycle") or not kp_id:
+        return ""
+    iid = uuid.uuid4().hex[:12]
+    conn = _connect()
+    with WRITE_LOCK:
+        conn.execute(
+            """INSERT INTO review_intent (id,kp_id,kind,course,scope,reason)
+               VALUES (?,?,?,?,?,?)
+               ON CONFLICT(kp_id,kind,scope) DO UPDATE SET
+                 revoked_at=NULL, reason=excluded.reason, course=excluded.course""",
+            (iid, kp_id, kind, course or "", scope, reason or ""),
+        )
+        conn.commit()
+        row = conn.execute(
+            "SELECT id FROM review_intent WHERE kp_id=? AND kind=? AND scope=?",
+            (kp_id, kind, scope)).fetchone()
+    conn.close()
+    return row["id"] if row else iid
+
+
+def list_intents(course: str | None = None, scope: str | None = None,
+                 include_revoked: bool = False) -> list[dict]:
+    conn = _connect()
+    sql = "SELECT * FROM review_intent"
+    args: list = []
+    wh: list[str] = []
+    if not include_revoked:
+        wh.append("revoked_at IS NULL")
+    if course:
+        wh.append("course=?")
+        args.append(course)
+    if scope:
+        wh.append("scope=?")
+        args.append(scope)
+    if wh:
+        sql += " WHERE " + " AND ".join(wh)
+    sql += " ORDER BY created_at DESC"
+    rows = conn.execute(sql, args).fetchall()
+    conn.close()
+    return [dict(r) for r in rows]
+
+
+def revoke_intent(iid: str) -> bool:
+    """撤销意愿（软删除：置 revoked_at，仍可追溯）。"""
+    conn = _connect()
+    with WRITE_LOCK:
+        cur = conn.execute(
+            "UPDATE review_intent SET revoked_at=datetime('now','localtime') "
+            "WHERE id=? AND revoked_at IS NULL", (iid,))
+        conn.commit()
+        ok = cur.rowcount > 0
+    conn.close()
+    return ok
+
+
+def active_intents(course: str | None = None) -> dict:
+    """合并未撤销的 task+cycle 意愿 → {must_include:[kp…], exclude:[kp…]}（周期偏好生效）。"""
+    rows = list_intents(course=course, include_revoked=False)
+    return {
+        "must_include": [r["kp_id"] for r in rows if r["kind"] == "must_include"],
+        "exclude": [r["kp_id"] for r in rows if r["kind"] == "exclude"],
+    }

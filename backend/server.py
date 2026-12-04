@@ -412,7 +412,24 @@ class Handler(BaseHTTPRequestHandler):
                 course = (q.get("course") or q.get("course_id") or [None])[0]
                 must = _parse_id_list(q.get("must_include"))
                 excl = _parse_id_list(q.get("exclude"))
-                self._send(200, scoring.rank_knowledge_points(course, must, excl))
+                saved = store.active_intents(course) if (q.get("use_saved") or ["0"])[0] in ("1", "true") else None
+                self._send(200, scoring.rank_knowledge_points(course, must, excl, saved_intents=saved))
+                return
+            if p == "/review/logs":
+                course = (q.get("course") or q.get("course_id") or [None])[0]
+                try:
+                    limit = int((q.get("limit") or ["50"])[0])
+                except (TypeError, ValueError):
+                    limit = 50
+                logs = store.list_review_logs(course, limit=limit)
+                self._send(200, {"logs": logs, "count": len(logs)})
+                return
+            if p == "/review/intents":
+                course = (q.get("course") or q.get("course_id") or [None])[0]
+                scope = (q.get("scope") or [None])[0]
+                inc = (q.get("include_revoked") or ["0"])[0] in ("1", "true")
+                rows = store.list_intents(course, scope, include_revoked=inc)
+                self._send(200, {"intents": rows, "count": len(rows)})
                 return
             if p in ("/knowledge_points", "/questions", "/mastery_records"):
                 if p == "/knowledge_points":
@@ -523,12 +540,39 @@ class Handler(BaseHTTPRequestHandler):
                             "created": created, "ok": True, "degraded": False})
                 return
             if p == "/review/quiz":
-                result = scoring.rank_knowledge_points(
-                    data.get("course") or data.get("course_id"),
-                    data.get("must_include") or [], data.get("exclude") or [],
-                    scope=data.get("scope", "task"),
+                course = data.get("course") or data.get("course_id")
+                must = data.get("must_include") or []
+                excl = data.get("exclude") or []
+                scope = data.get("scope", "task")
+                saved = store.active_intents(course) if data.get("use_saved_intents") else None
+                result = scoring.rank_knowledge_points(course, must, excl, scope=scope, saved_intents=saved)
+                # B4：决策留痕进可解释日志（提示结构化 + reason 快照）
+                log_id = store.add_review_log(
+                    course or "", result["scope"], must, excl,
+                    result["prompt_details"], result["items"], excluded=result["excluded"],
                 )
-                self._send(200, {**result, "degraded": False})
+                self._send(200, {**result, "log_id": log_id, "degraded": False})
+                return
+            if p == "/review/intents":
+                kp_id = data.get("kp_id")
+                kind = data.get("kind")
+                scope = data.get("scope", "task")
+                if not kp_id or kind not in ("must_include", "exclude") or scope not in ("task", "cycle"):
+                    self._error(400, "bad_intent",
+                                "kp_id, kind(must_include/exclude) and scope(task/cycle) are required",
+                                "REQUEST")
+                    return
+                iid = store.add_intent(kp_id, kind, scope=scope,
+                                       course=data.get("course", ""), reason=data.get("reason", ""))
+                self._send(201, {"id": iid, "kp_id": kp_id, "kind": kind, "scope": scope,
+                                 "ok": True, "degraded": False})
+                return
+            if p == "/review/intents/revoke":
+                iid = data.get("id")
+                if not iid or not store.revoke_intent(iid):
+                    self._error(404, "intent_not_found", "no active intent with that id", "REQUEST")
+                    return
+                self._send(200, {"id": iid, "revoked": True, "ok": True, "degraded": False})
                 return
             if p == "/questions":
                 qid = data.get("id")
