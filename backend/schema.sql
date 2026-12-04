@@ -13,6 +13,7 @@ CREATE TABLE IF NOT EXISTS knowledge_point (
   prereq      TEXT DEFAULT '',        -- 前置知识点 id，逗号分隔（deprecated 派生缓存，事实源见 knowledge_point_relation）
   related_courses TEXT DEFAULT '',    -- ⚠️ deprecated（S5 决议 3）：关联课程派生缓存，事实源迁至 knowledge_point_relation.shared 边
   difficulty  TEXT DEFAULT '',        -- 难度 易/中/难
+  importance  REAL DEFAULT 0.5,       -- 章节重要度 0..1（喂冻结公式「章节重要度×0.2」因子；缺省 0.5 中性，S6 B3 加性字段）
   source      TEXT DEFAULT '',        -- 来源（课件/教材/手写笔记…）
   version     TEXT DEFAULT 'v1',      -- 版本
   created_at  TEXT DEFAULT (datetime('now','localtime'))

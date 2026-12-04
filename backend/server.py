@@ -37,6 +37,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
 import rag
+import scoring
 import store
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -45,9 +46,9 @@ SEED_DIR = os.path.join(HERE, "seed")
 # B01：SEED_META 必须带 kp_id；seed 前先建知识点，避免 chunk.kp_id 外键失败。
 SEED_META = {
     "cs_红黑树.md": dict(course="数据结构", chapter="平衡树", kp_name="红黑树旋转", kp_id="kp_rbt_rotate",
-                         difficulty="难", source="课件", version="v1"),
+                         difficulty="难", importance=0.9, source="课件", version="v1"),
     "zh_文心雕龙.md": dict(course="中国古代文学", chapter="文心雕龙", kp_name="神思与虚静", kp_id="kp_shensi_xujing",
-                          difficulty="中", source="教材", version="v1"),
+                          difficulty="中", importance=0.7, source="教材", version="v1"),
 }
 
 # R1 单课种子（S6 第一步，决议 3/5）：数据结构课程内 prerequisite/related 边。
@@ -55,11 +56,11 @@ SEED_META = {
 SEED_KP_GRAPH = {
     "course": "数据结构",
     "points": [
-        ("kp_ds_linear", "线性结构", "线性表", "易"),
-        ("kp_ds_stack_queue", "线性结构", "栈与队列", "易"),
-        ("kp_ds_tree", "树形结构", "树与二叉树", "中"),
-        ("kp_ds_avl", "平衡树", "AVL 平衡树", "难"),
-        ("kp_ds_graph", "图结构", "图与遍历", "难"),
+        ("kp_ds_linear", "线性结构", "线性表", "易", 0.6),
+        ("kp_ds_stack_queue", "线性结构", "栈与队列", "易", 0.6),
+        ("kp_ds_tree", "树形结构", "树与二叉树", "中", 0.8),
+        ("kp_ds_avl", "平衡树", "AVL 平衡树", "难", 0.9),
+        ("kp_ds_graph", "图结构", "图与遍历", "难", 0.85),
     ],
     "prerequisite": [                       # src 是 dst 的前置
         ("kp_ds_linear", "kp_ds_stack_queue"),
@@ -78,9 +79,9 @@ SEED_KP_GRAPH = {
 def _seed_single_course_graph() -> int:
     """建单课知识点 + prerequisite/related 边（幂等，add_relation 重复忽略）。"""
     g = SEED_KP_GRAPH
-    for kp_id, chapter, name, diff in g["points"]:
+    for kp_id, chapter, name, diff, imp in g["points"]:
         store.add_knowledge_point(kp_id, g["course"], chapter, name,
-                                  difficulty=diff, source="seed", version="v1")
+                                  difficulty=diff, importance=imp, source="seed", version="v1")
     n = 0
     for src, dst in g["prerequisite"]:
         n += store.add_relation(src, dst, "prerequisite", source="seed")
@@ -111,6 +112,20 @@ def _parse_min_score(raw, default: float = 0.15) -> float:
     return max(0.0, min(1.0, v))
 
 
+def _parse_id_list(raw) -> list[str]:
+    """GET 查询里的知识点 ID 集合：?must_include=a,b 或重复参数；去空去重保序。"""
+    if not raw:
+        return []
+    vals = raw if isinstance(raw, list) else [raw]
+    out: list[str] = []
+    for v in vals:
+        for part in str(v).split(","):
+            part = part.strip()
+            if part and part not in out:
+                out.append(part)
+    return out
+
+
 def ensure_seeded() -> list[str]:
     store.init_db()
     if store.stats()["chunks"] > 0:
@@ -125,8 +140,8 @@ def ensure_seeded() -> list[str]:
         kp_id = m.get("kp_id")
         if kp_id:
             store.add_knowledge_point(kp_id, m["course"], m["chapter"], m["kp_name"],
-                                      difficulty=m.get("difficulty", ""), source=m.get("source", ""),
-                                      version=m.get("version", "v1"))
+                                      difficulty=m.get("difficulty", ""), importance=m.get("importance", 0.5),
+                                      source=m.get("source", ""), version=m.get("version", "v1"))
         r = store.ingest_file(os.path.join(SEED_DIR, fn), **m)
         ingested.append(r["doc_id"])
     _seed_single_course_graph()
@@ -393,6 +408,12 @@ class Handler(BaseHTTPRequestHandler):
                 rels = store.list_relations(course)
                 self._send(200, {"relations": rels, "count": len(rels)})
                 return
+            if p == "/review/ranking":
+                course = (q.get("course") or q.get("course_id") or [None])[0]
+                must = _parse_id_list(q.get("must_include"))
+                excl = _parse_id_list(q.get("exclude"))
+                self._send(200, scoring.rank_knowledge_points(course, must, excl))
+                return
             if p in ("/knowledge_points", "/questions", "/mastery_records"):
                 if p == "/knowledge_points":
                     course = (q.get("course") or q.get("course_id") or [None])[0]
@@ -500,6 +521,14 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(201 if created else 200,
                            {"src_kp_id": src, "dst_kp_id": dst, "edge_type": edge,
                             "created": created, "ok": True, "degraded": False})
+                return
+            if p == "/review/quiz":
+                result = scoring.rank_knowledge_points(
+                    data.get("course") or data.get("course_id"),
+                    data.get("must_include") or [], data.get("exclude") or [],
+                    scope=data.get("scope", "task"),
+                )
+                self._send(200, {**result, "degraded": False})
                 return
             if p == "/questions":
                 qid = data.get("id")

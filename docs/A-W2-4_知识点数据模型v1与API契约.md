@@ -47,6 +47,7 @@
 | `prereq` | string | ⭕ | 前置知识点 id，逗号分隔（如 `kp_bst,kp_rotation`） |
 | **`related_courses`** | string | ⭕ | **⚠️ deprecated（S5 决议 3）**：降为派生缓存字段，事实源迁至 `knowledge_point_relation` 关系表（`shared` 边）；跨课程复用 >50 条且查询复杂时触发图存储评估（ADR-001） |
 | `difficulty` | string | ⭕ | 难度 |
+| `importance` | real | ⭕ | 章节重要度 [0,1]，默认 0.5；B3 原五因子「章节重要度×0.2」输入（2026-12-04 加） |
 | `source` | string | ⭕ | 来源 |
 | `version` | string | ⭕ | 默认 `v1` |
 | `created_at` | string | 自动 | 本地时间 |
@@ -172,6 +173,8 @@
 | GET | `/knowledge_points` | `course`（可选，单课过滤） | `[knowledge_point…]`（**加性**：不传 course 返回全量、形状不变） |
 | GET | `/knowledge_point_relations` | `course`（可选，只返回 src 属该课的边） | `{relations:[{src_kp_id,dst_kp_id,edge_type,course_id,weight,source}], count}` |
 | POST | `/knowledge_point_relations` | `{src_kp_id, dst_kp_id, edge_type, weight?, source?, course_id?}` | `{src_kp_id,dst_kp_id,edge_type,created,ok}`（201 新建／200 重复忽略；非法 edge_type/缺字段 400） |
+| GET | `/review/ranking` | `course`（可选）, `must_include`/`exclude`（逗号或重复参数） | B3 三层权重排序：`{items,excluded,prompts,scope,factor_weights,count}`，每项含 reason 四字段 |
+| POST | `/review/quiz` | `{course?, must_include?, exclude?, scope?}`（scope=task/cycle） | 同上 + `degraded:false`；用户意愿 > 表现修正/门控 > 原五因子（2026-12-04 B3 加） |
 
 ### 5.2 检索返回形状（v1 已实现 / v2 待加两字段）
 

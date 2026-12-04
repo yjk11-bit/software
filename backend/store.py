@@ -42,7 +42,8 @@ _ADDED_COLUMNS = {
     },
     "knowledge_point": {
         "prereq": "TEXT DEFAULT ''", "related_courses": "TEXT DEFAULT ''",
-        "difficulty": "TEXT DEFAULT ''", "source": "TEXT DEFAULT ''", "version": "TEXT DEFAULT 'v1'",
+        "difficulty": "TEXT DEFAULT ''", "importance": "REAL DEFAULT 0.5",
+        "source": "TEXT DEFAULT ''", "version": "TEXT DEFAULT 'v1'",
     },
     "question": {
         "kp_id": "TEXT", "qtype": "TEXT DEFAULT ''", "difficulty": "TEXT DEFAULT ''",
@@ -420,7 +421,7 @@ def stats(conn: sqlite3.Connection | None = None) -> dict:
 
 # ---- T01：三核心对象 CRUD ---------------------------------------------------
 
-_KP_FIELDS = ("course", "chapter", "name", "prereq", "related_courses", "difficulty", "source", "version")
+_KP_FIELDS = ("course", "chapter", "name", "prereq", "related_courses", "difficulty", "importance", "source", "version")
 
 
 def list_knowledge_points(course: str | None = None) -> list[dict]:
@@ -447,14 +448,15 @@ def add_knowledge_point(kp_id: str, course: str, chapter: str, name: str, **kw) 
     conn = _connect()
     with WRITE_LOCK:
         conn.execute(
-            """INSERT INTO knowledge_point (id,course,chapter,name,prereq,related_courses,difficulty,source,version)
-               VALUES (?,?,?,?,?,?,?,?,?)
+            """INSERT INTO knowledge_point (id,course,chapter,name,prereq,related_courses,difficulty,importance,source,version)
+               VALUES (?,?,?,?,?,?,?,?,?,?)
                ON CONFLICT(id) DO UPDATE SET
                  course=excluded.course, chapter=excluded.chapter, name=excluded.name,
                  prereq=excluded.prereq, related_courses=excluded.related_courses,
-                 difficulty=excluded.difficulty, source=excluded.source, version=excluded.version""",
+                 difficulty=excluded.difficulty, importance=excluded.importance,
+                 source=excluded.source, version=excluded.version""",
             (kp_id, course, chapter, name, kw.get("prereq", ""), kw.get("related_courses", ""),
-             kw.get("difficulty", ""), kw.get("source", ""), kw.get("version", "v1")),
+             kw.get("difficulty", ""), float(kw.get("importance", 0.5)), kw.get("source", ""), kw.get("version", "v1")),
         )
         conn.commit()
     conn.close()
@@ -463,7 +465,7 @@ def add_knowledge_point(kp_id: str, course: str, chapter: str, name: str, **kw) 
 
 def update_knowledge_point(kp_id: str, patch: dict) -> bool:
     return _update("knowledge_point", "id", kp_id, patch,
-                   ("course", "chapter", "name", "prereq", "related_courses", "difficulty", "source", "version"))
+                   ("course", "chapter", "name", "prereq", "related_courses", "difficulty", "importance", "source", "version"))
 
 
 def delete_knowledge_point(kp_id: str) -> bool:
@@ -614,6 +616,38 @@ def get_mastery_record(rid: str) -> dict | None:
     r = conn.execute("SELECT * FROM mastery_record WHERE id=?", (rid,)).fetchone()
     conn.close()
     return dict(r) if r else None
+
+
+def mastery_stats() -> dict[str, dict]:
+    """按 kp_id 聚合作答记录（仅未撤销），供 S6 B3 三层权重引擎用。
+
+    返回 {kp_id: {total, wrong, latest_status, latest_score, last_created, review_count}}。
+    群体匿名难点热度复用同一聚合：v1 单实例下 total 即「群体有效作答数」（匿名、不含个体身份），
+    按知识点维度 ≥30 条才启用热度因子（规格 §4.1 冷启动）。
+    """
+    conn = _connect()
+    rows = conn.execute(
+        "SELECT kp_id, correct, score, mastery_status, review_count, created_at "
+        "FROM mastery_record WHERE COALESCE(revoked,0)=0 AND kp_id IS NOT NULL "
+        "ORDER BY created_at ASC"
+    ).fetchall()
+    conn.close()
+    stats: dict[str, dict] = {}
+    for r in rows:
+        kp = r["kp_id"]
+        s = stats.setdefault(kp, {
+            "total": 0, "wrong": 0, "latest_status": "未掌握",
+            "latest_score": 0.0, "last_created": None, "review_count": 0,
+        })
+        s["total"] += 1
+        if not r["correct"]:
+            s["wrong"] += 1
+        # created_at 升序 → 末条即最新快照
+        s["latest_status"] = r["mastery_status"] or "未掌握"
+        s["latest_score"] = float(r["score"] or 0.0)
+        s["last_created"] = r["created_at"]
+        s["review_count"] = int(r["review_count"] or 0)
+    return stats
 
 
 def add_mastery(kp_id: str, correct: bool, score: float = 0.0, stuck_sec: int = 0,
