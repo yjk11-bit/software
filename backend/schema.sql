@@ -1,7 +1,7 @@
 -- W2 最小知识库 schema（S4–S5 合规全开发版）
 -- 三核心数据对象（规格 §1.3）+ 知识图谱六标签（规格 §1.2）+ 资料块与向量
 -- 硬约束：知识结构用知识点关联（非文件夹）；溯源三元组 doc_id/page/ord；
---         出题权重公式「待商量草案·数值勿改」，本 schema 不实现任何权重引擎。
+--         出题权重公式 v1 冻结基线（数值勿改，S5 决议 10），本 schema 不实现任何权重引擎。
 PRAGMA journal_mode=WAL;
 
 -- ① 知识点
@@ -10,8 +10,8 @@ CREATE TABLE IF NOT EXISTS knowledge_point (
   course      TEXT NOT NULL,          -- 课程
   chapter     TEXT NOT NULL,          -- 章节
   name        TEXT NOT NULL,          -- 知识点名
-  prereq      TEXT DEFAULT '',        -- 前置知识点 id，逗号分隔
-  related_courses TEXT DEFAULT '',    -- 关联课程（规格 §1.3 要求），逗号分隔
+  prereq      TEXT DEFAULT '',        -- 前置知识点 id，逗号分隔（deprecated 派生缓存，事实源见 knowledge_point_relation）
+  related_courses TEXT DEFAULT '',    -- ⚠️ deprecated（S5 决议 3）：关联课程派生缓存，事实源迁至 knowledge_point_relation.shared 边
   difficulty  TEXT DEFAULT '',        -- 难度 易/中/难
   source      TEXT DEFAULT '',        -- 来源（课件/教材/手写笔记…）
   version     TEXT DEFAULT 'v1',      -- 版本
@@ -85,3 +85,20 @@ CREATE TABLE IF NOT EXISTS chunk_vec (
 CREATE INDEX IF NOT EXISTS idx_chunk_doc ON chunk(doc_id);
 CREATE INDEX IF NOT EXISTS idx_chunk_kp  ON chunk(kp_name);
 CREATE INDEX IF NOT EXISTS idx_chunk_kpid ON chunk(kp_id);
+
+-- ④ 知识点关联关系表（S5 决议 3 / ADR-001：轻量关系表为事实源、图谱为视图，v1 不建图数据库）
+-- 三类语义边：prerequisite（前置，src 是 dst 的前置）/ related（单课关联）/ shared（跨课程共享，仅预留契约不排开发）
+-- 旧 knowledge_point.prereq / related_courses 降为 deprecated 派生缓存，读路径优先本表。
+CREATE TABLE IF NOT EXISTS knowledge_point_relation (
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,
+  src_kp_id   TEXT NOT NULL,              -- 起点知识点 → knowledge_point.id
+  dst_kp_id   TEXT NOT NULL,              -- 终点知识点
+  edge_type   TEXT NOT NULL CHECK (edge_type IN ('prerequisite','related','shared')),
+  course_id   TEXT,                       -- shared 边跨课程时标注目标课程；其余可空
+  weight      REAL DEFAULT 1.0,           -- 边强度（可选，供串通修正用）
+  source      TEXT DEFAULT 'manual',      -- 来源（manual/seed/backfill）
+  created_at  TEXT DEFAULT (datetime('now','localtime')),
+  UNIQUE (src_kp_id, dst_kp_id, edge_type)
+);
+CREATE INDEX IF NOT EXISTS idx_kpr_src ON knowledge_point_relation(src_kp_id, edge_type);
+CREATE INDEX IF NOT EXISTS idx_kpr_dst ON knowledge_point_relation(dst_kp_id, edge_type);

@@ -105,6 +105,7 @@ def init_db(conn: sqlite3.Connection | None = None) -> list[str]:
         with open(SCHEMA_PATH, "r", encoding="utf-8") as f:
             conn.executescript(f.read())
         conn.commit()
+        applied += _backfill_relations(conn)
     if own:
         conn.close()
     return applied
@@ -422,9 +423,14 @@ def stats(conn: sqlite3.Connection | None = None) -> dict:
 _KP_FIELDS = ("course", "chapter", "name", "prereq", "related_courses", "difficulty", "source", "version")
 
 
-def list_knowledge_points() -> list[dict]:
+def list_knowledge_points(course: str | None = None) -> list[dict]:
     conn = _connect()
-    rows = conn.execute("SELECT * FROM knowledge_point ORDER BY id").fetchall()
+    if course:
+        rows = conn.execute(
+            "SELECT * FROM knowledge_point WHERE course=? ORDER BY id", (course,)
+        ).fetchall()
+    else:
+        rows = conn.execute("SELECT * FROM knowledge_point ORDER BY id").fetchall()
     conn.close()
     return [dict(r) for r in rows]
 
@@ -462,6 +468,89 @@ def update_knowledge_point(kp_id: str, patch: dict) -> bool:
 
 def delete_knowledge_point(kp_id: str) -> bool:
     return _delete("knowledge_point", "id", kp_id)
+
+
+# ---- R1：知识点关联关系表（S5 决议 3 / ADR-001，轻量关系表为事实源、图谱为视图） ----
+
+_RELATION_EDGES = ("prerequisite", "related", "shared")
+
+
+def _backfill_relations(conn: sqlite3.Connection) -> list[str]:
+    """把旧 knowledge_point.prereq（逗号分隔 kp id）幂等迁为 prerequisite 边。
+
+    语义：prereq 存的是「当前知识点的前置 id」，关系表 prerequisite 边 src=前置、dst=当前，
+    故插 (前置 id, 当前 id)。仅回填单课内前置（src/dst 同 course、dst 存在）；
+    related_courses 是跨课程名，留作 deprecated 派生缓存，shared 边仅预留契约不在 v1 回填。
+    """
+    rows = conn.execute(
+        "SELECT id, course, prereq FROM knowledge_point WHERE prereq IS NOT NULL AND prereq != ''"
+    ).fetchall()
+    if not rows:
+        return []
+    course_of = {r["id"]: r["course"] for r in conn.execute("SELECT id, course FROM knowledge_point")}
+    n = 0
+    for r in rows:
+        cur_kp = r["id"]
+        for pre in (x.strip() for x in r["prereq"].split(",")):
+            if not pre or pre == cur_kp or pre not in course_of:
+                continue
+            if course_of[pre] != r["course"]:      # 跨课程前置不在 v1 单课回填范围
+                continue
+            cur = conn.execute(
+                """INSERT OR IGNORE INTO knowledge_point_relation
+                   (src_kp_id, dst_kp_id, edge_type, source)
+                   VALUES (?, ?, 'prerequisite', 'backfill')""",
+                (pre, cur_kp),
+            )
+            n += cur.rowcount
+    conn.commit()
+    return [f"knowledge_point_relation.backfill({n})"] if n else []
+
+
+def add_relation(src_kp_id: str, dst_kp_id: str, edge_type: str, weight: float = 1.0,
+                 source: str = "manual", course_id: str | None = None) -> bool:
+    """新增一条关联边（UNIQUE(src,dst,edge_type) 幂等，重复返回 False）。
+
+    edge_type 限 prerequisite/related/shared；非法/自环/空 id 返回 False，不抛异常。
+    """
+    if (edge_type not in _RELATION_EDGES or not src_kp_id or not dst_kp_id
+            or src_kp_id == dst_kp_id):
+        return False
+    conn = _connect()
+    with WRITE_LOCK:
+        cur = conn.execute(
+            """INSERT OR IGNORE INTO knowledge_point_relation
+               (src_kp_id, dst_kp_id, edge_type, course_id, weight, source)
+               VALUES (?, ?, ?, ?, ?, ?)""",
+            (src_kp_id, dst_kp_id, edge_type, course_id, weight, source),
+        )
+        conn.commit()
+        inserted = cur.rowcount > 0
+    conn.close()
+    return inserted
+
+
+def list_relations(course: str | None = None) -> list[dict]:
+    """列出关联边；course 给定时只返回 src 知识点属于该课程的边（单课视图，图谱投影用）。"""
+    conn = _connect()
+    if course:
+        rows = conn.execute(
+            """SELECT r.* FROM knowledge_point_relation r
+               JOIN knowledge_point k ON r.src_kp_id = k.id
+               WHERE k.course = ? ORDER BY r.edge_type, r.src_kp_id, r.dst_kp_id""",
+            (course,),
+        ).fetchall()
+    else:
+        rows = conn.execute(
+            "SELECT * FROM knowledge_point_relation ORDER BY edge_type, src_kp_id, dst_kp_id"
+        ).fetchall()
+    conn.close()
+    return [dict(r) for r in rows]
+
+
+def relations_for_course(course: str) -> list[dict]:
+    """单课关联边（prerequisite/related），跨课程 shared 边仅预留契约不在本视图展开。"""
+    return list_relations(course)
 
 
 _Q_FIELDS = ("kp_id", "stem", "qtype", "difficulty", "source", "version")

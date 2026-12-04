@@ -169,6 +169,9 @@
 | GET | `/search` | `q`, `k`(1–50，默认 5), `corpus`(可选), `min_score`(默认 0.15) | 见 5.2 |
 | POST | `/search` | `{query, corpus, k, min_score}` | 同上 |
 | POST | `/ingest` | `{doc_id, text, course, chapter, kp_id, kp_name, difficulty, source, version}` | `{doc_id, chunks, embedder}` |
+| GET | `/knowledge_points` | `course`（可选，单课过滤） | `[knowledge_point…]`（**加性**：不传 course 返回全量、形状不变） |
+| GET | `/knowledge_point_relations` | `course`（可选，只返回 src 属该课的边） | `{relations:[{src_kp_id,dst_kp_id,edge_type,course_id,weight,source}], count}` |
+| POST | `/knowledge_point_relations` | `{src_kp_id, dst_kp_id, edge_type, weight?, source?, course_id?}` | `{src_kp_id,dst_kp_id,edge_type,created,ok}`（201 新建／200 重复忽略；非法 edge_type/缺字段 400） |
 
 ### 5.2 检索返回形状（v1 已实现 / v2 待加两字段）
 
@@ -267,6 +270,8 @@
 ## 十、S5 拍板增补（2026-12-03）：`knowledge_point_relation` 关系表（A+ 轻量图谱）
 
 > 决议 3 / ADR-001：知识点关联采用「**轻量关系表为事实源、图谱为视图**」。v1 不建图数据库；`related_courses` 降派生缓存标 deprecated。以下为**草案 DDL 与契约要点**，完整字段/API 由 A 本周定稿并同步 `backend/schema.sql`（代码是契约的实现）。
+>
+> **✅ 已实现（2026-12-04，R1 落库）**：`backend/schema.sql` 建 `knowledge_point_relation` 表 + `idx_kpr_src/dst`；`store.py` 加 `_backfill_relations`（旧 `prereq` 幂等迁 prerequisite 边，仅单课内）/`add_relation`/`list_relations(course)`/`relations_for_course`；`server.py` 加 GET/POST `/knowledge_point_relations` + `/knowledge_points?course=` 加性过滤 + 数据结构单课种子（prerequisite/related，shared 仅预留）；`backend/tests/test_relations.py` 17 用例，全套 82 单测绿。
 
 ### 10.1 关系表草案 DDL
 

@@ -50,6 +50,44 @@ SEED_META = {
                           difficulty="中", source="教材", version="v1"),
 }
 
+# R1 单课种子（S6 第一步，决议 3/5）：数据结构课程内 prerequisite/related 边。
+# 跨课程 shared 边仅预留契约、不在此种子（第二步只预留，不排开发）。
+SEED_KP_GRAPH = {
+    "course": "数据结构",
+    "points": [
+        ("kp_ds_linear", "线性结构", "线性表", "易"),
+        ("kp_ds_stack_queue", "线性结构", "栈与队列", "易"),
+        ("kp_ds_tree", "树形结构", "树与二叉树", "中"),
+        ("kp_ds_avl", "平衡树", "AVL 平衡树", "难"),
+        ("kp_ds_graph", "图结构", "图与遍历", "难"),
+    ],
+    "prerequisite": [                       # src 是 dst 的前置
+        ("kp_ds_linear", "kp_ds_stack_queue"),
+        ("kp_ds_linear", "kp_ds_tree"),
+        ("kp_ds_tree", "kp_ds_avl"),
+        ("kp_ds_tree", "kp_rbt_rotate"),    # 红黑树旋转（SEED_META 已建）
+        ("kp_ds_linear", "kp_ds_graph"),
+    ],
+    "related": [
+        ("kp_ds_avl", "kp_rbt_rotate"),
+        ("kp_ds_graph", "kp_ds_tree"),
+    ],
+}
+
+
+def _seed_single_course_graph() -> int:
+    """建单课知识点 + prerequisite/related 边（幂等，add_relation 重复忽略）。"""
+    g = SEED_KP_GRAPH
+    for kp_id, chapter, name, diff in g["points"]:
+        store.add_knowledge_point(kp_id, g["course"], chapter, name,
+                                  difficulty=diff, source="seed", version="v1")
+    n = 0
+    for src, dst in g["prerequisite"]:
+        n += store.add_relation(src, dst, "prerequisite", source="seed")
+    for src, dst in g["related"]:
+        n += store.add_relation(src, dst, "related", source="seed")
+    return n
+
 
 def _parse_k(raw, default: int = 5, lo: int = 1, hi: int = 50) -> int:
     """k 只接受 1..50 的整数；非法值夹到合法区间，不抛异常。"""
@@ -91,6 +129,7 @@ def ensure_seeded() -> list[str]:
                                       version=m.get("version", "v1"))
         r = store.ingest_file(os.path.join(SEED_DIR, fn), **m)
         ingested.append(r["doc_id"])
+    _seed_single_course_graph()
     return ingested
 
 
@@ -349,12 +388,20 @@ class Handler(BaseHTTPRequestHandler):
             if p == "/plan_template":
                 self._send(200, build_plan_template())
                 return
+            if p == "/knowledge_point_relations":
+                course = (q.get("course") or q.get("course_id") or [None])[0]
+                rels = store.list_relations(course)
+                self._send(200, {"relations": rels, "count": len(rels)})
+                return
             if p in ("/knowledge_points", "/questions", "/mastery_records"):
-                items = {
-                    "/knowledge_points": store.list_knowledge_points,
-                    "/questions": store.list_questions,
-                    "/mastery_records": store.list_mastery_records,
-                }[p]()
+                if p == "/knowledge_points":
+                    course = (q.get("course") or q.get("course_id") or [None])[0]
+                    items = store.list_knowledge_points(course)
+                else:
+                    items = {
+                        "/questions": store.list_questions,
+                        "/mastery_records": store.list_mastery_records,
+                    }[p]()
                 self._send(200, items)
                 return
             self._error(404, "not_found", f"no route {u.path}", "ROUTE")
@@ -432,6 +479,27 @@ class Handler(BaseHTTPRequestHandler):
                     version=data.get("version", "v1"),
                 )
                 self._send(201, {"id": kp_id, "ok": True, "degraded": False})
+                return
+            if p == "/knowledge_point_relations":
+                src = data.get("src_kp_id")
+                dst = data.get("dst_kp_id")
+                edge = data.get("edge_type")
+                if not src or not dst or edge not in store._RELATION_EDGES:
+                    self._error(400, "bad_relation",
+                                "src_kp_id, dst_kp_id and edge_type(prerequisite/related/shared) are required",
+                                "REQUEST")
+                    return
+                try:
+                    weight = float(data.get("weight", 1.0))
+                except (TypeError, ValueError):
+                    weight = 1.0
+                created = store.add_relation(
+                    src, dst, edge, weight=weight,
+                    source=data.get("source", "manual"), course_id=data.get("course_id"),
+                )
+                self._send(201 if created else 200,
+                           {"src_kp_id": src, "dst_kp_id": dst, "edge_type": edge,
+                            "created": created, "ok": True, "degraded": False})
                 return
             if p == "/questions":
                 qid = data.get("id")
