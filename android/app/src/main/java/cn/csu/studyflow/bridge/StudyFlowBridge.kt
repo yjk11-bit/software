@@ -18,6 +18,33 @@ interface StudyFlowBridge {
     val llm: LlmAdapter
     val rag: RagAdapter
     val crossDevice: CrossDeviceAdapter
+
+    /** B7 独立扩展点：默认不可用，既有实现无需新增成员或伪装支持复习。 */
+    fun reviewBridge(): ReviewBridge = UnavailableReviewBridge
+}
+
+/** 原生期末复习适配器；网络、HTTP、JSON 错误不以 Mock 数据顶替。 */
+interface ReviewBridge {
+    val mode: ReviewBridgeMode get() = ReviewBridgeMode.REAL
+    suspend fun knowledgePoints(course: String): ReviewResult<List<ReviewKnowledgePoint>>
+    suspend fun quiz(request: ReviewQuizRequest): ReviewResult<ReviewQuiz>
+    suspend fun intents(course: String, scope: String, contextId: String): ReviewResult<List<ReviewIntent>>
+    suspend fun saveIntent(draft: ReviewIntentDraft): ReviewResult<ReviewIntent>
+    suspend fun revokeIntent(id: String): ReviewResult<Unit>
+    suspend fun exportGraph(course: String): ReviewResult<ReviewGraphExport>
+}
+
+/** 旧 Bridge 的默认行为：明确不可用，不返回伪造样本。 */
+object UnavailableReviewBridge : ReviewBridge {
+    override val mode: ReviewBridgeMode = ReviewBridgeMode.UNAVAILABLE
+    private fun unavailable(): ReviewResult.NetworkError =
+        ReviewResult.NetworkError("当前能力桥未提供期末复习适配器")
+    override suspend fun knowledgePoints(course: String) = unavailable()
+    override suspend fun quiz(request: ReviewQuizRequest) = unavailable()
+    override suspend fun intents(course: String, scope: String, contextId: String) = unavailable()
+    override suspend fun saveIntent(draft: ReviewIntentDraft) = unavailable()
+    override suspend fun revokeIntent(id: String) = unavailable()
+    override suspend fun exportGraph(course: String) = unavailable()
 }
 
 /** ① 语音 → 文字（后置：本轮仅 stub，不接真实 ASR） */

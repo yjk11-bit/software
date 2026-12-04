@@ -31,7 +31,7 @@ import cn.csu.studyflow.data.model.PlanItem
 import cn.csu.studyflow.data.model.Scene
 import cn.csu.studyflow.ui.components.TagChip
 
-private val learningTabs = listOf("courses" to "课程", "plan" to "计划")
+private val learningTabs = listOf("courses" to "课程", "plan" to "计划", "final-review" to "期末复习")
 
 /** 学习主路径：课程与计划是一级 Tab，章节导航是课程的二级详情。 */
 @Composable
@@ -60,19 +60,20 @@ fun LearningScreen(
     }
 
     Column(modifier = modifier.fillMaxSize()) {
-        TabRow(selectedTabIndex = if (sub == "plan") 1 else 0) {
+        val selectedTab = learningTabs.indexOfFirst { it.first == sub }.coerceAtLeast(0)
+        TabRow(selectedTabIndex = selectedTab) {
             learningTabs.forEach { (key, label) ->
                 Tab(
-                    selected = (if (sub == "plan") "plan" else "courses") == key,
+                    selected = sub == key,
                     onClick = { onSubChange(key) },
                     text = { Text(label) },
                 )
             }
         }
-        if (sub == "plan") {
-            LearningPlan(scene = scene, onOpenSearch = onOpenSearch)
-        } else {
-            LearningCourses(
+        when (sub) {
+            "plan" -> LearningPlan(scene = scene, onOpenSearch = onOpenSearch)
+            "final-review" -> FinalReviewScreen(courseName = scene.courseName)
+            else -> LearningCourses(
                 scene = scene,
                 onOpenChapters = { onSubChange("chapters") },
                 onOpenSearch = onOpenSearch,

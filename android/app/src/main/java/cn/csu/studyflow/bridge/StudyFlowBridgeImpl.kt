@@ -29,6 +29,8 @@ class StudyFlowBridgeImpl(private val lanHostProvider: () -> String) : StudyFlow
     override val llm: LlmAdapter = MockLlmAdapter(lanHostProvider)
     override val rag: RagAdapter = LanRagAdapter(lanHostProvider)
     override val crossDevice: CrossDeviceAdapter = MockCrossDeviceAdapter()
+    private val reviewAdapter: ReviewBridge = LanReviewBridge(lanHostProvider)
+    override fun reviewBridge(): ReviewBridge = reviewAdapter
 }
 
 /** ① ASR 后置 stub：返回 fallback，明确标 degraded（不伪造识别能力） */
@@ -224,4 +226,240 @@ private fun postJson(url: String, body: String): String {
     } finally {
         conn.disconnect()
     }
+}
+
+// ---- B7 原生期末复习：独立传输与严格四态结果，不在失败时回退 Mock --------
+internal data class ReviewHttpResponse(val status: Int, val body: String)
+
+internal fun interface ReviewTransport {
+    fun open(url: String, body: String?): ReviewHttpResponse
+}
+
+private object JdkReviewTransport : ReviewTransport {
+    override fun open(url: String, body: String?): ReviewHttpResponse {
+        val conn = URL(url).openConnection() as HttpURLConnection
+        conn.requestMethod = if (body == null) "GET" else "POST"
+        conn.connectTimeout = 5_000
+        conn.readTimeout = 8_000
+        conn.setRequestProperty("Accept", "application/json")
+        try {
+            if (body != null) {
+                conn.doOutput = true
+                conn.setRequestProperty("Content-Type", "application/json; charset=utf-8")
+                conn.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
+            }
+            val status = conn.responseCode
+            val stream = if (status in 200..299) conn.inputStream else conn.errorStream
+            val responseBody = stream?.bufferedReader()?.use(BufferedReader::readText).orEmpty()
+            return ReviewHttpResponse(status, responseBody)
+        } finally {
+            conn.disconnect()
+        }
+    }
+}
+
+internal class LanReviewBridge(
+    private val host: () -> String,
+    private val transport: ReviewTransport = JdkReviewTransport,
+) : ReviewBridge {
+    override val mode: ReviewBridgeMode = ReviewBridgeMode.REAL
+
+    override suspend fun knowledgePoints(course: String): ReviewResult<List<ReviewKnowledgePoint>> {
+        if (course.isBlank()) return ReviewResult.JsonError("课程为空，无法读取知识点")
+        return request("/knowledge_points?course=${query(course)}") {
+            ReviewWireParser.knowledgePoints(it, course)
+        }
+    }
+
+    override suspend fun quiz(request: ReviewQuizRequest): ReviewResult<ReviewQuiz> {
+        if (request.course.isBlank() || request.scope !in setOf("task", "cycle") ||
+            (request.useSavedIntents && request.contextId.isBlank())
+        ) return ReviewResult.JsonError("组卷请求缺少课程、合法范围或上下文 ID")
+        val body = ReviewJson.stringify(linkedMapOf(
+            "course" to request.course,
+            "must_include" to request.mustInclude.distinct().filter { it.isNotBlank() }.sorted(),
+            "exclude" to request.exclude.distinct().filter { it.isNotBlank() }.sorted(),
+            "scope" to request.scope,
+            "context_id" to request.contextId,
+            "use_saved_intents" to request.useSavedIntents,
+        ))
+        return request("/review/quiz", body) { ReviewWireParser.quiz(it) }
+    }
+
+    override suspend fun intents(
+        course: String,
+        scope: String,
+        contextId: String,
+    ): ReviewResult<List<ReviewIntent>> {
+        if (course.isBlank() || contextId.isBlank()) {
+            return ReviewResult.JsonError("课程或上下文 ID 为空，无法读取意愿")
+        }
+        val path = "/review/intents?course=${query(course)}&scope=${query(scope)}" +
+            "&context_id=${query(contextId)}&include_revoked=1"
+        return request(path) { ReviewWireParser.intents(it) }
+    }
+
+    override suspend fun saveIntent(draft: ReviewIntentDraft): ReviewResult<ReviewIntent> {
+        val kind = if (draft.kind == "must") "must_include" else draft.kind
+        if (draft.kpId.isBlank() || draft.course.isBlank() || draft.contextId.isBlank() ||
+            kind !in setOf("must_include", "exclude") || draft.scope !in setOf("task", "cycle")
+        ) return ReviewResult.JsonError("意愿缺少知识点、课程、上下文或合法类型")
+        val normalized = draft.copy(kind = kind)
+        val body = ReviewJson.stringify(linkedMapOf(
+            "kp_id" to normalized.kpId,
+            "kind" to normalized.kind,
+            "scope" to normalized.scope,
+            "context_id" to normalized.contextId,
+            "course" to normalized.course,
+            "reason" to normalized.reason,
+        ))
+        return request("/review/intents", body) { ReviewWireParser.intent(it, normalized) }
+    }
+
+    override suspend fun revokeIntent(id: String): ReviewResult<Unit> {
+        if (id.isBlank()) return ReviewResult.JsonError("意愿 ID 为空")
+        return request("/review/intents/revoke", ReviewJson.stringify(mapOf("id" to id))) {
+            ReviewWireParser.revoke(it)
+        }
+    }
+
+    override suspend fun exportGraph(course: String): ReviewResult<ReviewGraphExport> {
+        if (course.isBlank()) return ReviewResult.JsonError("课程为空，无法导出图谱")
+        return request("/knowledge_graph/export?course=${query(course)}") { ReviewWireParser.graph(it) }
+    }
+
+    private fun query(value: String): String = URLEncoder.encode(value, "UTF-8")
+
+    private suspend fun <T> request(
+        path: String,
+        body: String? = null,
+        parser: (String) -> T,
+    ): ReviewResult<T> = withContext(Dispatchers.IO) {
+        try {
+            val base = host().trim().trimEnd('/')
+            val response = transport.open(base + path, body)
+            if (response.status !in 200..299) {
+                return@withContext ReviewResult.HttpError(
+                    response.status,
+                    httpDetail(response.body).ifBlank { "后端返回 HTTP ${response.status}" },
+                )
+            }
+            ReviewResult.Success(parser(response.body))
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (network: java.io.IOException) {
+            ReviewResult.NetworkError(network.message?.takeIf { it.isNotBlank() }
+                ?: "无法连接后端，请检查网络与后端地址")
+        } catch (security: SecurityException) {
+            ReviewResult.NetworkError(security.message ?: "系统拒绝了网络访问")
+        } catch (parse: ReviewParseException) {
+            ReviewResult.JsonError(parse.message ?: "返回数据不符合契约")
+        } catch (other: Exception) {
+            ReviewResult.JsonError(other.message ?: "JSON 解析失败")
+        }
+    }
+
+    private fun httpDetail(body: String): String {
+        if (body.isBlank()) return ""
+        return try {
+            val root = ReviewJson.parse(body) as? Map<*, *> ?: return body.take(180)
+            val error = root["error"] as? Map<*, *>
+            (error?.get("message") as? String)
+                ?: (root["message"] as? String)
+                ?: body.take(180)
+        } catch (_: Exception) {
+            body.take(180)
+        }
+    }
+}
+
+/** 可显式注入的样本适配器；UI 始终显示 Mock 标识，绝不作为真实后端的故障回退。 */
+class MockReviewBridge : ReviewBridge {
+    override val mode: ReviewBridgeMode = ReviewBridgeMode.MOCK
+    private val saved = mutableListOf<ReviewIntent>()
+    private var nextIntent = 1
+
+    override suspend fun knowledgePoints(course: String): ReviewResult<List<ReviewKnowledgePoint>> =
+        ReviewResult.Success(samples(course))
+
+    override suspend fun quiz(request: ReviewQuizRequest): ReviewResult<ReviewQuiz> {
+        val excluded = request.exclude.toSet()
+        val must = request.mustInclude.toSet()
+        val candidates = samples(request.course).filter { it.id !in excluded }
+        val deferred = candidates.filter { it.id == "mock-tree" && "mock-rotation" in must && it.id !in must }
+        val items = candidates.filter { it !in deferred }.sortedByDescending { it.id in must }.map { point ->
+            sampleItem(point, point.id in must)
+        }
+        val prompts = deferred.map {
+            ReviewPrompt("prereq_weak", it.id, "Mock 样本：前置「${it.title}」待你确认，未自动加入")
+        }
+        return ReviewResult.Success(ReviewQuiz(
+            items = items,
+            deferred = deferred.map { sampleItem(it, false) },
+            excluded = samples(request.course).filter { it.id in excluded }.map {
+                ReviewExcluded(it.id, it.title, "Mock 样本：本次已排除")
+            },
+            promptDetails = prompts,
+            logId = "mock-log-not-backend",
+            consumedTaskIntents = 0,
+            ignoredMustInclude = emptyList(),
+        ))
+    }
+
+    override suspend fun intents(course: String, scope: String, contextId: String) =
+        ReviewResult.Success(saved.filter {
+            it.course == course && it.scope == scope && it.contextId == contextId
+        }.toList())
+
+    override suspend fun saveIntent(draft: ReviewIntentDraft): ReviewResult<ReviewIntent> {
+        val kind = if (draft.kind == "must") "must_include" else draft.kind
+        saved.removeAll { it.kpId == draft.kpId && it.kind == kind && it.scope == draft.scope && it.active }
+        val intent = ReviewIntent(
+            id = "mock-intent-${nextIntent++}", kpId = draft.kpId, kind = kind,
+            scope = draft.scope, contextId = draft.contextId, course = draft.course,
+            reason = "Mock 样本：${draft.reason}", revoked = false, consumed = false,
+        )
+        saved += intent
+        return ReviewResult.Success(intent)
+    }
+
+    override suspend fun revokeIntent(id: String): ReviewResult<Unit> {
+        val index = saved.indexOfFirst { it.id == id && !it.revoked }
+        if (index < 0) return ReviewResult.HttpError(404, "Mock 样本：意愿不存在或已撤销")
+        saved[index] = saved[index].copy(revoked = true)
+        return ReviewResult.Success(Unit)
+    }
+
+    override suspend fun exportGraph(course: String): ReviewResult<ReviewGraphExport> =
+        ReviewResult.Success(ReviewGraphExport(
+            filename = "mock_knowledge_graph.json",
+            content = ReviewJson.stringify(mapOf(
+                "mock" to true, "course" to course,
+                "nodes" to samples(course).map { mapOf("id" to it.id, "name" to it.title) },
+                "edges" to emptyList<Any>(),
+            )),
+            readOnly = true,
+        ))
+
+    private fun samples(course: String) = listOf(
+        ReviewKnowledgePoint("mock-tree", "二叉搜索树（样本）", "树", course),
+        ReviewKnowledgePoint("mock-rotation", "红黑树旋转（样本）", "树", course),
+        ReviewKnowledgePoint("mock-complexity", "复杂度分析（样本）", "复杂度", course),
+    )
+
+    private fun sampleItem(point: ReviewKnowledgePoint, must: Boolean) = ReviewItem(
+        id = point.id, title = point.title, chapter = point.chapter,
+        score = if (must) 1.0 else 0.5, baseScore = 0.5, adjustedScore = if (must) 1.0 else 0.5,
+        mustInclude = must,
+        reason = ReviewReason(
+            base = 0.5, weak = 0.5, heat = 0.0, importance = 0.5,
+            adjustment = listOf("Mock 固定样本，不运行后端权重"),
+            baseBreakdown = listOf(ReviewFactor("importance", "章节重要度（样本）", 0.5, 0.2, 0.1, "")),
+            userOverride = if (must) "Mock：你指定必出" else "Mock：无用户覆盖",
+            coldStart = mapOf("heat_cold_start" to true),
+            factors = mapOf("perf" to 0.5, "perf_mult" to 1.0),
+            completeJson = ReviewJson.stringify(mapOf("mock" to true, "note" to "非后端推荐")),
+        ),
+        promptDetails = emptyList(),
+    )
 }
