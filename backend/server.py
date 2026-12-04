@@ -23,7 +23,8 @@
 - 错误响应也带 degraded/reason（C05），供前端降级渲染。
 - B05：HOST/PORT 从环境变量读取（默认 0.0.0.0:8000），供 Android 真机局域网访问。
 - T02：auth 留队长决策，本服务不引入任何凭据；写操作由 store.WRITE_LOCK 串行化。
-- 硬约束：不实现出题权重引擎（待商量草案·数值勿改）；无 ASR/视频/关联课程；无外部数据。
+- 出题权重采用 S5 冻结基线与三层结构（ADR-003），原数值勿改；FSRS 只管到期调度。
+- 无 ASR/视频/跨课程展开；无外部数据。
 """
 
 from __future__ import annotations
@@ -36,6 +37,7 @@ import traceback
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
+import graph
 import rag
 import scoring
 import scheduler
@@ -409,11 +411,27 @@ class Handler(BaseHTTPRequestHandler):
                 rels = store.list_relations(course)
                 self._send(200, {"relations": rels, "count": len(rels)})
                 return
+            if p in ("/knowledge_graph", "/knowledge_graph/export"):
+                course = (q.get("course") or q.get("course_id") or [""])[0].strip()
+                if not course:
+                    self._error(400, "missing_course", "course is required", "REQUEST")
+                    return
+                view = graph.build_graph(course)
+                if p.endswith("/export"):
+                    self._send(200, {"filename": f"studyflow-{course}-graph.json",
+                                     "format": "json", "content": graph.export_graph(course),
+                                     "read_only": True, "degraded": False})
+                else:
+                    self._send(200, {**view, "degraded": False})
+                return
             if p == "/review/ranking":
                 course = (q.get("course") or q.get("course_id") or [None])[0]
                 must = _parse_id_list(q.get("must_include"))
                 excl = _parse_id_list(q.get("exclude"))
-                saved = store.active_intents(course) if (q.get("use_saved") or ["0"])[0] in ("1", "true") else None
+                use_saved = (q.get("use_saved") or ["0"])[0] in ("1", "true")
+                saved = store.active_intents(
+                    course, task_id=(q.get("task_id") or [None])[0],
+                    cycle_id=(q.get("cycle_id") or [None])[0]) if use_saved else None
                 self._send(200, scoring.rank_knowledge_points(course, must, excl, saved_intents=saved))
                 return
             if p == "/review/logs":
@@ -429,8 +447,62 @@ class Handler(BaseHTTPRequestHandler):
                 course = (q.get("course") or q.get("course_id") or [None])[0]
                 scope = (q.get("scope") or [None])[0]
                 inc = (q.get("include_revoked") or ["0"])[0] in ("1", "true")
-                rows = store.list_intents(course, scope, include_revoked=inc)
+                context_id = (q.get("context_id") or [None])[0]
+                rows = store.list_intents(course, scope, include_revoked=inc, context_id=context_id)
                 self._send(200, {"intents": rows, "count": len(rows)})
+                return
+            if p == "/scheduler/status":
+                self._send(200, {
+                    "active_engine": scheduler.get_active_engine(),
+                    "config": scheduler.get_config(),
+                    "version": scheduler.FSRS_VERSION,
+                    "formula_source": scheduler.FSRS_FORMULA_SOURCE,
+                    "parameter_source": scheduler.FSRS_PARAMETER_SOURCE,
+                    "engines": list(scheduler.ENGINES),
+                    "degraded": False,
+                })
+                return
+            if p == "/scheduler/due":
+                engine = (q.get("engine") or [None])[0]
+                try:
+                    limit = int((q.get("limit") or ["100"])[0])
+                except (TypeError, ValueError):
+                    limit = 100
+                try:
+                    cards = scheduler.list_due_cards(engine=engine, limit=limit)
+                except ValueError as exc:
+                    self._error(400, "bad_scheduler_query", str(exc), "REQUEST")
+                    return
+                self._send(200, {"cards": cards, "count": len(cards),
+                                 "active_engine": scheduler.get_active_engine(),
+                                 "degraded": False})
+                return
+            if p == "/scheduler/card":
+                card_id = (q.get("card_id") or [""])[0].strip()
+                if not card_id:
+                    self._error(400, "missing_card_id", "card_id is required", "REQUEST")
+                    return
+                engine = (q.get("engine") or [None])[0]
+                try:
+                    state = scheduler.get_card_state(card_id, engine=engine)
+                except ValueError as exc:
+                    self._error(400, "bad_scheduler_query", str(exc), "REQUEST")
+                    return
+                self._send(200, {**state, "degraded": False})
+                return
+            if p in ("/scheduler/shadow", "/scheduler/history", "/scheduler/config_history"):
+                card_id = (q.get("card_id") or [None])[0]
+                try:
+                    limit = int((q.get("limit") or ["100"])[0])
+                except (TypeError, ValueError):
+                    limit = 100
+                if p == "/scheduler/shadow":
+                    rows, key = scheduler.list_shadow_logs(card_id, limit=limit), "logs"
+                elif p == "/scheduler/history":
+                    rows, key = scheduler.list_review_history(card_id, limit=limit), "events"
+                else:
+                    rows, key = scheduler.list_config_history(limit=limit), "history"
+                self._send(200, {key: rows, "count": len(rows), "degraded": False})
                 return
             if p in ("/knowledge_points", "/questions", "/mastery_records"):
                 if p == "/knowledge_points":
@@ -602,28 +674,58 @@ class Handler(BaseHTTPRequestHandler):
                 must = data.get("must_include") or []
                 excl = data.get("exclude") or []
                 scope = data.get("scope", "task")
-                saved = store.active_intents(course) if data.get("use_saved_intents") else None
-                result = scoring.rank_knowledge_points(course, must, excl, scope=scope, saved_intents=saved)
-                # B4：决策留痕进可解释日志（提示结构化 + reason 快照）
+                context_id = str(data.get("context_id") or "").strip()
+                task_id = str(data.get("task_id") or (context_id if scope == "task" else "")).strip()
+                cycle_id = str(data.get("cycle_id") or (context_id if scope == "cycle" else "")).strip()
+                use_saved = bool(data.get("use_saved_intents"))
+                if scope not in ("task", "cycle") or not isinstance(must, list) or not isinstance(excl, list):
+                    self._error(400, "bad_quiz", "scope must be task/cycle and ID selections must be arrays", "REQUEST")
+                    return
+                if use_saved and not (task_id or cycle_id):
+                    self._error(400, "missing_context", "task_id or cycle_id is required when applying saved intents", "REQUEST")
+                    return
+                saved = store.active_intents(course, task_id=task_id, cycle_id=cycle_id) if use_saved else None
+                ranked = scoring.rank_knowledge_points(course, must, excl, scope=scope, saved_intents=saved)
+                result = scoring.select_quiz_items(ranked)
+                effective_must = sorted(it["kp_id"] for it in result["items"] if it["must_include"])
+                effective_excl = sorted(it["kp_id"] for it in result["excluded"])
+                context_id = task_id if result["scope"] == "task" else cycle_id
+                # B4：记录实际生效意愿和最终 items（未确认前置仅在 deferred/prompts）。
                 log_id = store.add_review_log(
-                    course or "", result["scope"], must, excl,
+                    course or "", result["scope"], effective_must, effective_excl,
                     result["prompt_details"], result["items"], excluded=result["excluded"],
+                    context_id=context_id,
                 )
-                self._send(200, {**result, "log_id": log_id, "degraded": False})
+                consumed = store.consume_task_intents(course or "", task_id) if use_saved and task_id else 0
+                self._send(200, {**result, "log_id": log_id, "task_id": task_id,
+                                 "cycle_id": cycle_id, "consumed_task_intents": consumed,
+                                 "degraded": False})
                 return
             if p == "/review/intents":
                 kp_id = data.get("kp_id")
                 kind = data.get("kind")
+                if kind == "must":
+                    kind = "must_include"
                 scope = data.get("scope", "task")
-                if not kp_id or kind not in ("must_include", "exclude") or scope not in ("task", "cycle"):
+                context_id = str(data.get("context_id") or data.get(f"{scope}_id") or "").strip()
+                if (not kp_id or kind not in ("must_include", "exclude")
+                        or scope not in ("task", "cycle") or not context_id):
                     self._error(400, "bad_intent",
-                                "kp_id, kind(must_include/exclude) and scope(task/cycle) are required",
+                                "kp_id, kind, scope and context_id (or task_id/cycle_id) are required",
                                 "REQUEST")
                     return
-                iid = store.add_intent(kp_id, kind, scope=scope,
-                                       course=data.get("course", ""), reason=data.get("reason", ""))
+                kp = store.get_knowledge_point(kp_id)
+                if not kp:
+                    self._error(404, "knowledge_point_not_found", "unknown kp_id", "REQUEST")
+                    return
+                course = data.get("course") or kp["course"]
+                if course != kp["course"]:
+                    self._error(400, "course_mismatch", "kp_id does not belong to course", "REQUEST")
+                    return
+                iid = store.add_intent(kp_id, kind, scope=scope, context_id=context_id,
+                                       course=course, reason=data.get("reason", ""))
                 self._send(201, {"id": iid, "kp_id": kp_id, "kind": kind, "scope": scope,
-                                 "ok": True, "degraded": False})
+                                 "context_id": context_id, "ok": True, "degraded": False})
                 return
             if p == "/review/intents/revoke":
                 iid = data.get("id")
@@ -631,6 +733,59 @@ class Handler(BaseHTTPRequestHandler):
                     self._error(404, "intent_not_found", "no active intent with that id", "REQUEST")
                     return
                 self._send(200, {"id": iid, "revoked": True, "ok": True, "degraded": False})
+                return
+            if p == "/scheduler/register":
+                card_id = data.get("card_id")
+                if not card_id:
+                    self._error(400, "missing_card_id", "card_id is required", "REQUEST")
+                    return
+                try:
+                    state = scheduler.register_card(card_id, due_at=data.get("due_at"))
+                except ValueError as exc:
+                    self._error(400, "bad_scheduler_request", str(exc), "REQUEST")
+                    return
+                self._send(201, {**state, "ok": True, "degraded": False})
+                return
+            if p == "/scheduler/review":
+                card_id = data.get("card_id")
+                rating = data.get("rating")
+                if not card_id or rating is None:
+                    self._error(400, "bad_review", "card_id and rating are required", "REQUEST")
+                    return
+                try:
+                    result = scheduler.record_review(
+                        card_id, rating, reviewed_at=data.get("reviewed_at"),
+                        event_id=data.get("event_id"))
+                except ValueError as exc:
+                    self._error(400, "bad_review", str(exc), "REQUEST")
+                    return
+                self._send(200, {**result, "ok": True, "degraded": False})
+                return
+            if p == "/scheduler/preview":
+                rating = data.get("rating")
+                if rating is None:
+                    self._error(400, "bad_preview", "rating is required", "REQUEST")
+                    return
+                try:
+                    result = scheduler.compare_schedules(
+                        data.get("card"), rating, reviewed_at=data.get("reviewed_at"))
+                except ValueError as exc:
+                    self._error(400, "bad_preview", str(exc), "REQUEST")
+                    return
+                self._send(200, {**result, "read_only": True, "degraded": False})
+                return
+            if p == "/scheduler/engine":
+                engine = data.get("engine")
+                if engine not in scheduler.ENGINES:
+                    self._error(400, "bad_engine", "engine must be legacy or fsrs", "REQUEST")
+                    return
+                try:
+                    result = scheduler.set_active_engine(
+                        engine, reason=str(data.get("reason") or ""))
+                except ValueError as exc:
+                    self._error(400, "bad_engine", str(exc), "REQUEST")
+                    return
+                self._send(200, {**result, "ok": True, "degraded": False})
                 return
             if p == "/questions":
                 qid = data.get("id")

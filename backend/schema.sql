@@ -109,6 +109,7 @@ CREATE TABLE IF NOT EXISTS review_log (
   id             TEXT PRIMARY KEY,
   course         TEXT DEFAULT '',
   scope          TEXT DEFAULT 'task',        -- task 一次性 / cycle 周期偏好
+  context_id     TEXT DEFAULT '',            -- 本次任务/周期标识快照（空=未应用持久意愿）
   must_include   TEXT DEFAULT '',            -- 逗号分隔快照
   exclude        TEXT DEFAULT '',
   prompt_details TEXT DEFAULT '[]',          -- JSON [{type,kp_id,message}]
@@ -125,8 +126,10 @@ CREATE TABLE IF NOT EXISTS review_intent (
   kind        TEXT NOT NULL CHECK (kind IN ('must_include','exclude')),
   course      TEXT DEFAULT '',
   scope       TEXT DEFAULT 'task' CHECK (scope IN ('task','cycle')),
+  context_id  TEXT DEFAULT '',               -- task=任务ID / cycle=周期ID；空 legacy 记录不自动应用
   reason      TEXT DEFAULT '',
-  revoked_at  TEXT,                          -- 非空=已撤销
+  revoked_at  TEXT,                          -- 非空=已撤销或 task 已消费
+  consumed_at TEXT,                          -- task 首次组卷消费时间；cycle 恒空
   created_at  TEXT DEFAULT (datetime('now','localtime')),
   UNIQUE (kp_id, kind, scope)
 );

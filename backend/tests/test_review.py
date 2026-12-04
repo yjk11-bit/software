@@ -135,7 +135,7 @@ class TestIntents(_IsolatedDB):
         self.seed()
 
     def test_add_list_intent(self):
-        iid = store.add_intent("kp_cur", "must_include", scope="cycle", course="数据结构", reason="期末必考")
+        iid = store.add_intent("kp_cur", "must_include", scope="cycle", context_id="cycle-1", course="数据结构", reason="期末必考")
         self.assertTrue(iid)
         rows = store.list_intents("数据结构")
         self.assertEqual(len(rows), 1)
@@ -149,7 +149,7 @@ class TestIntents(_IsolatedDB):
         self.assertEqual(store.add_intent("kp_cur", "exclude", scope="weekly"), "")
 
     def test_revoke_soft_delete(self):
-        iid = store.add_intent("kp_cur", "exclude", scope="task")
+        iid = store.add_intent("kp_cur", "exclude", scope="task", context_id="task-1")
         self.assertTrue(store.revoke_intent(iid))
         self.assertEqual(store.list_intents(), [])           # 默认不含撤销
         self.assertEqual(len(store.list_intents(include_revoked=True)), 1)
@@ -158,21 +158,38 @@ class TestIntents(_IsolatedDB):
         self.assertFalse(store.revoke_intent("nonexistent"))
 
     def test_reactivate_after_revoke(self):
-        iid = store.add_intent("kp_cur", "must_include", scope="cycle")
+        iid = store.add_intent("kp_cur", "must_include", scope="cycle", context_id="cycle-1")
         store.revoke_intent(iid)
-        iid2 = store.add_intent("kp_cur", "must_include", scope="cycle", reason="重新必出")
+        iid2 = store.add_intent("kp_cur", "must_include", scope="cycle", context_id="cycle-1", reason="重新必出")
         rows = store.list_intents()
         self.assertEqual(len(rows), 1)                        # 唯一约束：重新激活而非新增
         self.assertIsNone(rows[0]["revoked_at"])
         self.assertEqual(rows[0]["reason"], "重新必出")
 
     def test_active_intents_merge(self):
-        store.add_intent("kp_cur", "must_include", scope="cycle", course="数据结构")
-        store.add_intent("kp_pre", "exclude", scope="task", course="数据结构")
-        store.add_intent("kp_cur", "exclude", scope="task", course="数据结构")   # 同 kp 不同 kind 可共存
-        act = store.active_intents("数据结构")
+        store.add_intent("kp_cur", "must_include", scope="cycle", context_id="cycle-1", course="数据结构")
+        store.add_intent("kp_pre", "exclude", scope="task", context_id="task-1", course="数据结构")
+        store.add_intent("kp_cur", "exclude", scope="task", context_id="task-1", course="数据结构")   # 同 kp 不同 kind 可共存
+        self.assertEqual(store.active_intents("数据结构"), {"must_include": [], "exclude": []})
+        act = store.active_intents("数据结构", task_id="task-1", cycle_id="cycle-1")
         self.assertIn("kp_cur", act["must_include"])
         self.assertIn("kp_pre", act["exclude"])
+        other = store.active_intents("数据结构", task_id="task-2", cycle_id="cycle-2")
+        self.assertEqual(other, {"must_include": [], "exclude": []})
+
+    def test_task_consumed_once_and_cycle_not_inherited(self):
+        store.add_intent("kp_cur", "must_include", scope="task", context_id="task-1", course="数据结构")
+        store.add_intent("kp_pre", "exclude", scope="cycle", context_id="cycle-1", course="数据结构")
+        self.assertEqual(store.consume_task_intents("数据结构", "task-1"), 1)
+        self.assertEqual(store.consume_task_intents("数据结构", "task-1"), 0)
+        self.assertEqual(store.active_intents("数据结构", task_id="task-1"),
+                         {"must_include": [], "exclude": []})
+        self.assertEqual(store.active_intents("数据结构", cycle_id="cycle-1")["exclude"], ["kp_pre"])
+        self.assertEqual(store.active_intents("数据结构", cycle_id="cycle-2"),
+                         {"must_include": [], "exclude": []})
+        consumed = store.list_intents(scope="task", include_revoked=True)[0]
+        self.assertIsNotNone(consumed["consumed_at"])
+        self.assertIsNotNone(consumed["revoked_at"])
 
     def test_saved_intents_exclude_precedence(self):
         # 持久必出 kp_cur，但本次排除 kp_cur → 排除优先
@@ -233,7 +250,8 @@ class TestHTTPReview(_IsolatedDB):
 
     def test_intent_crud_http(self):
         s, b = self.req("POST", "/review/intents",
-                        {"kp_id": "kp_cur", "kind": "must_include", "scope": "cycle", "course": "数据结构"})
+                        {"kp_id": "kp_cur", "kind": "must_include", "scope": "cycle",
+                         "context_id": "cycle-1", "course": "数据结构"})
         self.assertEqual(s, 201)
         iid = b["id"]
         s2, lst = self.req("GET", "/review/intents?scope=cycle")
@@ -248,16 +266,87 @@ class TestHTTPReview(_IsolatedDB):
     def test_intent_bad_request(self):
         s, _ = self.req("POST", "/review/intents", {"kp_id": "kp_cur", "kind": "bogus"})
         self.assertEqual(s, 400)
+        s1, _ = self.req("POST", "/review/intents",
+                         {"kp_id": "kp_cur", "kind": "must_include", "scope": "task"})
+        self.assertEqual(s1, 400)  # 缺任务边界，不允许隐式持久化
         s2, _ = self.req("POST", "/review/intents/revoke", {"id": "nope"})
         self.assertEqual(s2, 404)
 
     def test_quiz_use_saved_intents(self):
         self.req("POST", "/review/intents",
-                 {"kp_id": "kp_cur", "kind": "must_include", "scope": "cycle", "course": "数据结构"})
-        s, body = self.req("POST", "/review/quiz", {"course": "数据结构", "use_saved_intents": True})
+                 {"kp_id": "kp_cur", "kind": "must_include", "scope": "cycle",
+                  "context_id": "cycle-1", "course": "数据结构"})
+        missing, _ = self.req("POST", "/review/quiz", {"course": "数据结构", "use_saved_intents": True})
+        self.assertEqual(missing, 400)
+        payload = {"course": "数据结构", "use_saved_intents": True, "cycle_id": "cycle-1"}
+        s, body = self.req("POST", "/review/quiz", payload)
         self.assertEqual(s, 200)
         self.assertEqual(body["items"][0]["kp_id"], "kp_cur")
         self.assertTrue(body["items"][0]["must_include"])
+        s2, again = self.req("POST", "/review/quiz", payload)
+        self.assertEqual(s2, 200)
+        self.assertTrue(again["items"][0]["must_include"])  # 同周期内可复用
+        s3, next_cycle = self.req("POST", "/review/quiz", {**payload, "cycle_id": "cycle-2"})
+        self.assertEqual(s3, 200)
+        self.assertFalse(any(it["kp_id"] == "kp_cur" and it["must_include"] for it in next_cycle["items"]))
+
+    def test_task_intent_consumed_after_first_quiz(self):
+        s, created = self.req("POST", "/review/intents",
+                              {"kp_id": "kp_cur", "kind": "must_include", "scope": "task",
+                               "task_id": "task-http-1", "course": "数据结构"})
+        self.assertEqual(s, 201)
+        self.assertEqual(created["context_id"], "task-http-1")
+        payload = {"course": "数据结构", "use_saved_intents": True, "task_id": "task-http-1"}
+        s1, first = self.req("POST", "/review/quiz", payload)
+        self.assertEqual(s1, 200)
+        self.assertEqual(first["consumed_task_intents"], 1)
+        self.assertTrue(first["items"][0]["must_include"])
+        s2, second = self.req("POST", "/review/quiz", payload)
+        self.assertEqual(s2, 200)
+        self.assertEqual(second["consumed_task_intents"], 0)
+        self.assertFalse(any(it["must_include"] for it in second["items"]))
+        _, history = self.req("GET", "/review/intents?include_revoked=1")
+        self.assertIsNotNone(history["intents"][0]["consumed_at"])
+
+    def test_quiz_defers_unconfirmed_prerequisite(self):
+        self.weak("kp_pre")
+        s, body = self.req("POST", "/review/quiz",
+                           {"course": "数据结构", "must_include": ["kp_cur"]})
+        self.assertEqual(s, 200)
+        self.assertNotIn("kp_pre", {it["kp_id"] for it in body["items"]})
+        self.assertIn("kp_pre", {it["kp_id"] for it in body["deferred"]})
+        self.assertTrue(any(p["type"] == "prereq_weak" for p in body["prompt_details"]))
+
+    def test_reason_fields_nonempty_by_default(self):
+        s, body = self.req("POST", "/review/quiz", {"course": "数据结构"})
+        self.assertEqual(s, 200)
+        for item in body["items"]:
+            self.assertTrue(item["base_score_breakdown"])
+            self.assertTrue(item["adjustment_reason"])
+            self.assertTrue(item["user_override_reason"])
+            self.assertIn("heat_cold_start", item["cold_start_flags"])
+
+    def test_quiz_does_not_leak_other_course_must_include(self):
+        store.add_knowledge_point("kp_other", "中国古代文学", "诗经", "赋比兴")
+        s, body = self.req("POST", "/review/quiz",
+                           {"course": "数据结构", "must_include": ["kp_other"]})
+        self.assertEqual(s, 200)
+        self.assertNotIn("kp_other", {it["kp_id"] for it in body["items"]})
+        self.assertEqual(body["ignored_must_include"], ["kp_other"])
+
+    def test_graph_view_and_json_export_are_read_only(self):
+        before = store.stats()
+        s, view = self.req("GET", "/knowledge_graph?course=%E6%95%B0%E6%8D%AE%E7%BB%93%E6%9E%84")
+        self.assertEqual(s, 200)
+        self.assertTrue(view["read_only"])
+        self.assertEqual(view["node_count"], 2)
+        self.assertEqual(view["counts_by_type"], {"prerequisite": 1, "related": 0})
+        s2, exported = self.req("GET", "/knowledge_graph/export?course=%E6%95%B0%E6%8D%AE%E7%BB%93%E6%9E%84")
+        self.assertEqual(s2, 200)
+        self.assertEqual(json.loads(exported["content"])["edges"], view["edges"])
+        self.assertEqual(store.stats(), before)
+        s3, _ = self.req("GET", "/knowledge_graph")
+        self.assertEqual(s3, 400)
 
 
 if __name__ == "__main__":

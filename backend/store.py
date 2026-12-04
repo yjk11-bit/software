@@ -60,6 +60,13 @@ _ADDED_COLUMNS = {
         "reason": "TEXT DEFAULT ''",
         "revoked": "INTEGER DEFAULT 0",
     },
+    "review_log": {
+        "context_id": "TEXT DEFAULT ''",
+    },
+    "review_intent": {
+        "context_id": "TEXT DEFAULT ''",
+        "consumed_at": "TEXT",
+    },
 }
 
 
@@ -757,14 +764,15 @@ def add_review_log(course: str, scope: str, must_include, exclude,
                    prompt_details, items, excluded=None, **kw) -> str:
     """每次出题决策留痕：提示文案结构化（prompt_details）+ 完整 reason 快照（payload）。"""
     lid = kw.pop("id", None) or uuid.uuid4().hex[:12]
+    context_id = str(kw.pop("context_id", "") or "").strip()
     payload = json.dumps({"items": items or [], "excluded": excluded or []}, ensure_ascii=False)
     conn = _connect()
     with WRITE_LOCK:
         conn.execute(
             """INSERT INTO review_log
-               (id,course,scope,must_include,exclude,prompt_details,item_count,payload)
-               VALUES (?,?,?,?,?,?,?,?)""",
-            (lid, course or "", scope or "task",
+               (id,course,scope,context_id,must_include,exclude,prompt_details,item_count,payload)
+               VALUES (?,?,?,?,?,?,?,?,?)""",
+            (lid, course or "", scope or "task", context_id,
              ",".join(must_include or []), ",".join(exclude or []),
              json.dumps(prompt_details or [], ensure_ascii=False),
              len(items or []), payload),
@@ -797,19 +805,26 @@ def list_review_logs(course: str | None = None, limit: int = 50) -> list[dict]:
 
 
 def add_intent(kp_id: str, kind: str, scope: str = "task",
-               course: str = "", reason: str = "") -> str:
-    """新增/重新激活意愿（同 kp+kind+scope 唯一；撤销后再加清 revoked_at）。非法输入返 ''。"""
-    if kind not in ("must_include", "exclude") or scope not in ("task", "cycle") or not kp_id:
+               course: str = "", reason: str = "", context_id: str = "") -> str:
+    """新增/重新激活意愿；context_id 是任务/周期边界，缺失时拒绝持久化。
+
+    同 kp+kind+scope 只保留当前一条配置；撤销或 task 消费后再加会清空
+    revoked_at/consumed_at。历史组卷快照仍在 review_log，不靠旧意愿行还原。
+    """
+    context_id = str(context_id or "").strip()
+    if (kind not in ("must_include", "exclude") or scope not in ("task", "cycle")
+            or not kp_id or not context_id):
         return ""
     iid = uuid.uuid4().hex[:12]
     conn = _connect()
     with WRITE_LOCK:
         conn.execute(
-            """INSERT INTO review_intent (id,kp_id,kind,course,scope,reason)
-               VALUES (?,?,?,?,?,?)
+            """INSERT INTO review_intent (id,kp_id,kind,course,scope,context_id,reason)
+               VALUES (?,?,?,?,?,?,?)
                ON CONFLICT(kp_id,kind,scope) DO UPDATE SET
-                 revoked_at=NULL, reason=excluded.reason, course=excluded.course""",
-            (iid, kp_id, kind, course or "", scope, reason or ""),
+                 revoked_at=NULL, consumed_at=NULL, context_id=excluded.context_id,
+                 reason=excluded.reason, course=excluded.course""",
+            (iid, kp_id, kind, course or "", scope, context_id, reason or ""),
         )
         conn.commit()
         row = conn.execute(
@@ -819,8 +834,15 @@ def add_intent(kp_id: str, kind: str, scope: str = "task",
     return row["id"] if row else iid
 
 
+def get_intent(iid: str) -> dict | None:
+    conn = _connect()
+    row = conn.execute("SELECT * FROM review_intent WHERE id=?", (iid,)).fetchone()
+    conn.close()
+    return dict(row) if row else None
+
+
 def list_intents(course: str | None = None, scope: str | None = None,
-                 include_revoked: bool = False) -> list[dict]:
+                 include_revoked: bool = False, context_id: str | None = None) -> list[dict]:
     conn = _connect()
     sql = "SELECT * FROM review_intent"
     args: list = []
@@ -833,6 +855,9 @@ def list_intents(course: str | None = None, scope: str | None = None,
     if scope:
         wh.append("scope=?")
         args.append(scope)
+    if context_id is not None:
+        wh.append("context_id=?")
+        args.append(context_id)
     if wh:
         sql += " WHERE " + " AND ".join(wh)
     sql += " ORDER BY created_at DESC"
@@ -854,10 +879,35 @@ def revoke_intent(iid: str) -> bool:
     return ok
 
 
-def active_intents(course: str | None = None) -> dict:
-    """合并未撤销的 task+cycle 意愿 → {must_include:[kp…], exclude:[kp…]}（周期偏好生效）。"""
+def active_intents(course: str | None = None, task_id: str | None = None,
+                   cycle_id: str | None = None) -> dict:
+    """只取显式上下文中的意愿；缺上下文、空 context_id、跨任务/周期均不生效。"""
+    task_id = str(task_id or "").strip()
+    cycle_id = str(cycle_id or "").strip()
     rows = list_intents(course=course, include_revoked=False)
+    rows = [r for r in rows if r.get("context_id") and (
+        (r["scope"] == "task" and task_id and r["context_id"] == task_id)
+        or (r["scope"] == "cycle" and cycle_id and r["context_id"] == cycle_id)
+    )]
     return {
-        "must_include": [r["kp_id"] for r in rows if r["kind"] == "must_include"],
-        "exclude": [r["kp_id"] for r in rows if r["kind"] == "exclude"],
+        "must_include": sorted({r["kp_id"] for r in rows if r["kind"] == "must_include"}),
+        "exclude": sorted({r["kp_id"] for r in rows if r["kind"] == "exclude"}),
     }
+
+
+def consume_task_intents(course: str, task_id: str) -> int:
+    """组卷成功后消费该任务的一次性意愿；cycle 与历史日志不受影响。"""
+    if not str(task_id or "").strip():
+        return 0
+    conn = _connect()
+    with WRITE_LOCK:
+        cur = conn.execute(
+            """UPDATE review_intent
+               SET consumed_at=datetime('now','localtime'), revoked_at=datetime('now','localtime')
+               WHERE course=? AND scope='task' AND context_id=? AND revoked_at IS NULL""",
+            (course or "", str(task_id).strip()),
+        )
+        conn.commit()
+        count = cur.rowcount
+    conn.close()
+    return count

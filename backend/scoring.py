@@ -165,12 +165,15 @@ def rank_knowledge_points(course: str | None = None, must_include=(), exclude=()
 
     kps = store.list_knowledge_points(course)
     by_id = {kp["id"]: kp for kp in kps}
-    # 必出白名单即便不在 course 过滤内也强制纳入（引擎只认 ID 集合）
-    for kid in must:
+    # 指定 course 时绝不把其他课程的 ID 偷渡进结果；未指定 course 才允许全局 ID 集合。
+    ignored_must: list[str] = []
+    for kid in sorted(must):
         if kid not in by_id:
             kp = store.get_knowledge_point(kid)
-            if kp:
+            if kp and (not course or kp.get("course") == course):
                 by_id[kid] = kp
+            elif kp:
+                ignored_must.append(kid)
     stats = store.mastery_stats()
     rels = store.list_relations(course)
 
@@ -237,7 +240,7 @@ def rank_knowledge_points(course: str | None = None, must_include=(), exclude=()
         if kid in excl:
             excluded.append({
                 "kp_id": kid, "name": kp.get("name", kid),
-                "user_override_reason": "本次已排除（你指定）",
+                "user_override_reason": "本次已排除（你指定）；其前置仍按权重参与，不连带排除",
             })
             if d["base"] >= HIGH_FREQ_THRESHOLD:
                 add_prompt("exclude_high_freq", kid,
@@ -261,8 +264,8 @@ def rank_knowledge_points(course: str | None = None, must_include=(), exclude=()
             "must_include": is_must,
             "base_score": d["base"], "adjusted_score": d["adjusted"],
             "base_score_breakdown": d["breakdown"],
-            "adjustment_reason": d["adj_reasons"],
-            "user_override_reason": override,
+            "adjustment_reason": d["adj_reasons"] or ["无额外表现修正，按基础分与有界表现系数排序"],
+            "user_override_reason": override or "无用户覆盖，按权重排序",
             "cold_start_flags": {"heat_cold_start": d["cold"]},
             "adjustment_factors": {
                 "perf": round(d["perf"], 6), "perf_mult": round(d["perf_mult"], 6),
@@ -276,5 +279,27 @@ def rank_knowledge_points(course: str | None = None, must_include=(), exclude=()
         "items": items, "excluded": excluded, "prompts": prompts,
         "prompt_details": prompt_details,
         "scope": scope if scope in ("task", "cycle") else "task",
+        "ignored_must_include": ignored_must,
         "factor_weights": dict(FACTOR_WEIGHTS), "count": len(items),
     }
+
+
+def select_quiz_items(ranked: dict) -> dict:
+    """UC3：组卷层留用户确认；未确认的薄弱前置只进提示，不进 items。
+
+    `/review/ranking` 仍返回完整排序供诊断；本函数只服务 `/review/quiz`，
+    不改基础分、修正系数或前置提示本身。
+    """
+    pending = {p.get("kp_id") for p in ranked.get("prompt_details", [])
+               if p.get("type") == "prereq_weak"}
+    items, deferred = [], []
+    for item in ranked.get("items", []):
+        if item.get("kp_id") in pending and not item.get("must_include"):
+            deferred.append(item)
+        else:
+            items.append(item)
+    out = dict(ranked)
+    out["items"] = items
+    out["deferred"] = deferred
+    out["count"] = len(items)
+    return out
